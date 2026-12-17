@@ -1,0 +1,41 @@
+{
+  "owner": "Ali-awwww",
+  "apps": [
+    {
+      "id": "showcase",
+      "sourceRepo": "apps-showcase"
+    },
+    {
+      "id": "video-hunter",
+      "sourceRepo": "video-hunter"
+    },
+    {
+      "id": "sadiq",
+      "sourceRepo": "sadiq-al-muslim"
+    },
+    {
+      "id": "vibe",
+      "sourceRepo": "-Vibe-coding"
+    },
+    {
+      "id": "scripts-box",
+      "sourceRepo": "scripts-box"
+    },
+    {
+      "id": "cloner",
+      "sourceRepo": "app-cloner"
+    },
+    {
+      "id": "sibaq",
+      "sourceRepo": "sibaq-al-maalumat"
+    },
+    {
+      "id": "phone-agent",
+      "sourceRepo": "phone-agent"
+    },
+    {
+      "id": "aw",
+      "sourceRepo": "-AW"
+    }
+  ]
+}
