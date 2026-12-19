@@ -240,7 +240,7 @@ jobs:
             fi
             node_modules/.bin/cap sync android
           } >"$RUNNER_TEMP/android-gen.log" 2>&1 \
-            || { echo "FAILED: android project generation"; exit 1; }
+            || { echo "FAILED: android project generation"; tail -n 60 "$RUNNER_TEMP/android-gen.log"; exit 1; }
           grep -q "versionName \"$VERSION\"" android/app/build.gradle \
             || { echo "FAILED: versionName not applied"; exit 1; }
           echo "OK: android project"
