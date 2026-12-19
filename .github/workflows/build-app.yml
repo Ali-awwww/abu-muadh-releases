@@ -1,0 +1,585 @@
+# بناء تطبيقات أبو معاذ الخاصة على مشغّل عام (دقائق مجانية للمستودعات
+# العامة) بعد نفاد دقائق المستودعات الخاصة. هذا المستودع عام، لذلك:
+# - تشغيل يدوي فقط (workflow_dispatch) — لا يستطيع تشغيله إلا من له
+#   صلاحية كتابة على هذا المستودع، ولا يوجد أي محفّز آخر.
+# - الكود الخاص يُجلب برمز قراءة فقط إلى مجلد مؤقت خارج مساحة العمل،
+#   ولا يُدفع أي شيء إلى المستودع الخاص أبداً.
+# - مخرجات كل مرحلة حساسة (جلب/تثبيت/بناء/توقيع) تُحوَّل إلى ملف مؤقت
+#   لا يُطبع؛ السجل العام يرى فقط «OK/FAILED + اسم المرحلة» وأرقاماً
+#   عامة (الإصدار، حجم APK، بصمته). لا مسارات كود ولا أوامر ولا أسرار.
+# - لا upload-artifact إطلاقاً. النشر: مسودة إصدار في هذه المرآة ثم
+#   نشرها بعد اكتمال APK والدلتا (لا إصدار عام ناقص).
+# - التوقيع: علي يضع سراً واحداً SIGNING_KEY_PASSWORD يختاره بنفسه.
+#   البناء يولّد المفتاح إن لم يوجد، ويحفظه مشفراً بكلمة علي في
+#   المستودع الخاص (android-overlay/keystore-v2.enc.b64) للإصدارات
+#   التالية. المفتاح المسلّم سابقاً لا يُستعمل.
+# الأسرار المطلوبة موثقة في README خطوات الإعداد المرافق.
+name: Build app (private source, public runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "التطبيق"
+        type: choice
+        required: true
+        options:
+          - showcase
+          - ai-control
+      version:
+        description: "الإصدار X.Y.Z — يجب أن يطابق إصدار المصدر عند المرجع"
+        type: string
+        required: true
+      source_ref:
+        description: "مرجع الكود في المستودع الخاص: SHA كامل أو وسم أو فرع"
+        type: string
+        required: true
+        default: "main"
+      skip_delta:
+        description: "تخطي الدلتا (عند تغيير مفتاح التوقيع: إصدار كامل فقط)"
+        type: boolean
+        required: false
+        default: false
+
+# أقل صلاحية ممكنة: كتابة إصدارات هذه المرآة فقط.
+permissions:
+  contents: write
+
+# بناء واحد لكل تطبيق في كل مرة؛ التشغيلات تنتظر ولا تُلغى.
+concurrency:
+  group: build-${{ inputs.app }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # بيئة محمية: أسرار التوقيع فيها، ومراجع مطلوب قبل بدء أي بناء.
+    environment: release-build
+    env:
+      APP: ${{ inputs.app }}
+      VERSION: ${{ inputs.version }}
+      SOURCE_REF: ${{ inputs.source_ref }}
+    steps:
+      - name: Validate inputs and resolve app config
+        id: cfg
+        run: |
+          set +x
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "FAILED: version format"; exit 1; }
+          echo "$SOURCE_REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]*$' \
+            || { echo "FAILED: source_ref format"; exit 1; }
+          case "$APP" in
+            showcase)
+              echo "tag=showcase-v$VERSION" >> "$GITHUB_OUTPUT"
+              echo "tag_prefix=showcase-v" >> "$GITHUB_OUTPUT"
+              echo "package=com.abumuadh.appsshowcase" >> "$GITHUB_OUTPUT"
+              echo "apk_name=apps-showcase.apk" >> "$GITHUB_OUTPUT"
+              echo "title=معرض أبو معاذ $VERSION" >> "$GITHUB_OUTPUT"
+              ;;
+            ai-control)
+              echo "tag=ai-control-v$VERSION" >> "$GITHUB_OUTPUT"
+              echo "tag_prefix=ai-control-v" >> "$GITHUB_OUTPUT"
+              echo "package=com.abumuadh.aicontrol" >> "$GITHUB_OUTPUT"
+              echo "apk_name=ai-control.apk" >> "$GITHUB_OUTPUT"
+              echo "title=تحكم AI $VERSION" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "FAILED: unknown app"; exit 1 ;;
+          esac
+          echo "OK: inputs ($APP $VERSION)"
+
+      - name: Fetch private source (read-only, output suppressed)
+        env:
+          SHOWCASE_SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
+          AI_CONTROL_SOURCE_REPO: ${{ secrets.AI_CONTROL_SOURCE_REPO }}
+          SOURCE_TOKEN: ${{ secrets.MIRROR_SOURCE_TOKEN }}
+        run: |
+          set +x
+          case "$APP" in
+            showcase) SOURCE_REPO="$SHOWCASE_SOURCE_REPO" ;;
+            ai-control) SOURCE_REPO="$AI_CONTROL_SOURCE_REPO" ;;
+          esac
+          [ -n "$SOURCE_REPO" ] && [ -n "$SOURCE_TOKEN" ] \
+            || { echo "FAILED: source secrets missing"; exit 1; }
+          SRC="$RUNNER_TEMP/src"
+          rm -rf "$SRC"; mkdir -p "$SRC"
+          AUTH="$(printf 'x-access-token:%s' "$SOURCE_TOKEN" | base64 -w0)"
+          echo "::add-mask::$AUTH"
+          {
+            git init -q "$SRC"
+            git -C "$SRC" remote add origin "https://github.com/$SOURCE_REPO.git"
+            git -C "$SRC" -c http.https://github.com/.extraheader="AUTHORIZATION: basic $AUTH" \
+              fetch -q --depth 1 origin "$SOURCE_REF"
+            git -C "$SRC" checkout -q FETCH_HEAD
+          } >"$RUNNER_TEMP/fetch.log" 2>&1 \
+            || { echo "FAILED: fetch private source"; exit 1; }
+          case "$APP" in
+            showcase) [ -f "$SRC/package.json" ] ;;
+            ai-control) [ -f "$SRC/build.gradle.kts" ] ;;
+          esac || { echo "FAILED: source layout"; exit 1; }
+          echo "OK: source fetched"
+
+      - name: Set up Node 22
+        if: ${{ inputs.app == 'showcase' }}
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Set up Java 21
+        if: ${{ inputs.app == 'showcase' }}
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Java 17 and Gradle 8.14.3 (ai-control, no wrapper in source)
+        if: ${{ inputs.app == 'ai-control' }}
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle 8.14.3 (ai-control)
+        if: ${{ inputs.app == 'ai-control' }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Install Bun and Android SDK packages (output suppressed)
+        run: |
+          set +x
+          {
+            if [ "$APP" = "showcase" ]; then npm install --global bun@1.4.4; fi
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+              "platform-tools" "build-tools;35.0.0" "platforms;android-35"
+          } >"$RUNNER_TEMP/toolchain.log" 2>&1 \
+            || { echo "FAILED: toolchain install"; exit 1; }
+          echo "OK: toolchain"
+
+      - name: Verify version matches source
+        id: ver
+        run: |
+          set +x
+          cd "$RUNNER_TEMP/src"
+          if [ "$APP" = "ai-control" ]; then
+            SRC_VERSION="$(grep -o 'versionName = "[^"]*"' build.gradle.kts | head -1 | cut -d'"' -f2)"
+            CODE="$(grep -o 'versionCode = [0-9]*' build.gradle.kts | head -1 | grep -o '[0-9]*')"
+          else
+            SRC_VERSION="$(node -e "console.log(require('./package.json').version)")"
+            CODE="$(node -e "console.log(require('./package.json').versionCode)")"
+          fi
+          [ "$SRC_VERSION" = "$VERSION" ] \
+            || { echo "FAILED: source version is $SRC_VERSION, input is $VERSION"; exit 1; }
+          echo "$CODE" | grep -Eq '^[0-9]+$' \
+            || { echo "FAILED: versionCode missing"; exit 1; }
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "OK: version $VERSION (versionCode $CODE)"
+
+      - name: Install dependencies and build web bundle (output suppressed)
+        if: ${{ inputs.app == 'showcase' }}
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          CAPACITOR_BUILD: "1"
+        run: |
+          set +x
+          [ -n "$VITE_SUPABASE_URL" ] && [ -n "$VITE_SUPABASE_ANON_KEY" ] \
+            || { echo "FAILED: Supabase build secrets missing"; exit 1; }
+          cd "$RUNNER_TEMP/src"
+          {
+            bun install --frozen-lockfile
+            bun run build
+          } >"$RUNNER_TEMP/web-build.log" 2>&1 \
+            || { echo "FAILED: web build"; exit 1; }
+          [ -f dist/index.html ] || { echo "FAILED: dist missing"; exit 1; }
+          grep -q 'src="/assets/' dist/index.html \
+            || { echo "FAILED: asset base is not / (not an app build)"; exit 1; }
+          echo "OK: web bundle"
+
+      - name: Generate Android project and apply overlay (output suppressed)
+        if: ${{ inputs.app == 'showcase' }}
+        env:
+          CODE: ${{ steps.ver.outputs.code }}
+        run: |
+          set +x
+          cd "$RUNNER_TEMP/src"
+          {
+            node_modules/.bin/cap add android
+            cp android-overlay/app/src/main/AndroidManifest.xml \
+               android/app/src/main/AndroidManifest.xml
+            mkdir -p android/app/src/main/java/com/abumuadh/appshowcase
+            cp android-overlay/app/src/main/java/com/abumuadh/appshowcase/*.java \
+               android/app/src/main/java/com/abumuadh/appshowcase/
+            cp android-overlay/app/src/main/res/values/strings.xml \
+               android/app/src/main/res/values/strings.xml
+            cp android-overlay/app/src/main/res/values/ic_launcher_background.xml \
+               android/app/src/main/res/values/ic_launcher_background.xml
+            pip install --quiet pillow
+            python3 scripts/make-android-icons.py
+            sed -i -E "s/versionCode [0-9]+/versionCode $CODE/" android/app/build.gradle
+            sed -i -E "s/versionName \"[^"]*\"/versionName \"$VERSION\"/" android/app/build.gradle
+            if [ -f android-overlay/app/google-services.json ]; then
+              cp android-overlay/app/google-services.json android/app/google-services.json
+              python3 - <<'PYEOF'
+          import pathlib
+          root = pathlib.Path("android/build.gradle")
+          text = root.read_text()
+          if "google-services" not in text:
+              text = text.replace(
+                  "classpath 'com.android.tools.build:gradle",
+                  "classpath 'com.google.gms:google-services:4.4.2'\n        classpath 'com.android.tools.build:gradle",
+                  1,
+              )
+              root.write_text(text)
+          app = pathlib.Path("android/app/build.gradle")
+          text = app.read_text()
+          if "com.google.gms.google-services" not in text:
+              text += "\napply plugin: 'com.google.gms.google-services'\n"
+              app.write_text(text)
+          PYEOF
+            fi
+            node_modules/.bin/cap sync android
+          } >"$RUNNER_TEMP/android-gen.log" 2>&1 \
+            || { echo "FAILED: android project generation"; exit 1; }
+          grep -q "versionName \"$VERSION\"" android/app/build.gradle \
+            || { echo "FAILED: versionName not applied"; exit 1; }
+          echo "OK: android project"
+
+      - name: Restore or generate signing key (Ali password only)
+        if: ${{ inputs.app == 'showcase' }}
+        env:
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
+          SOURCE_WRITE_TOKEN: ${{ secrets.SOURCE_WRITE_TOKEN }}
+        run: |
+          set +x
+          [ -n "$SIGNING_KEY_PASSWORD" ] && [ -n "$SOURCE_REPO" ] && [ -n "$SOURCE_WRITE_TOKEN" ] \
+            || { echo "FAILED: signing secrets missing"; exit 1; }
+          [ "${#SIGNING_KEY_PASSWORD}" -ge 12 ] \
+            || { echo "FAILED: SIGNING_KEY_PASSWORD must be at least 12 characters"; exit 1; }
+          KS="$RUNNER_TEMP/release.keystore"
+          ENC="$RUNNER_TEMP/keystore-v2.enc.b64"
+          # المفتاح المشفر يعيش في المستودع الخاص فقط، لا في هذه المرآة
+          # العامة. نقرأه عبر API؛ غيابه (404) يعني أول بناء بالمفتاح الجديد.
+          STATUS="$(SOURCE_REPO="$SOURCE_REPO" SOURCE_WRITE_TOKEN="$SOURCE_WRITE_TOKEN" ENC="$ENC" python3 - <<'PYEOF'
+          import base64, json, os, urllib.error, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/android-overlay/keystore-v2.enc.b64?ref=main"
+          req = urllib.request.Request(url, headers={
+              "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          })
+          try:
+              with urllib.request.urlopen(req) as r:
+                  data = json.load(r)
+          except urllib.error.HTTPError as e:
+              print("absent" if e.code == 404 else "error")
+              raise SystemExit(0)
+          except Exception:
+              print("error"); raise SystemExit(0)
+          content = base64.b64decode(data.get("content", ""))
+          open(os.environ["ENC"], "wb").write(content)
+          print("present")
+          PYEOF
+          )"
+          if [ "$STATUS" = "present" ]; then
+            base64 -d "$ENC" 2>/dev/null | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 \
+              -pass env:SIGNING_KEY_PASSWORD > "$KS" 2>/dev/null \
+              || { echo "FAILED: stored key decrypt (wrong SIGNING_KEY_PASSWORD?)"; exit 1; }
+            echo "OK: signing key restored from private repo"
+          elif [ "$STATUS" = "absent" ]; then
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 \
+              -storepass "$SIGNING_KEY_PASSWORD" -keypass "$SIGNING_KEY_PASSWORD" \
+              -alias upload -keyalg RSA -keysize 4096 -validity 10950 \
+              -dname "CN=Ali Abu Muadh, O=Abu Muadh, C=SY" \
+              >"$RUNNER_TEMP/keytool.log" 2>&1 \
+              || { echo "FAILED: key generation"; exit 1; }
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
+              -pass env:SIGNING_KEY_PASSWORD -in "$KS" 2>/dev/null | base64 -w0 > "$ENC" \
+              || { echo "FAILED: key encryption"; exit 1; }
+            # الحفظ قبل البناء والنشر: فشل لاحق لا يضيّع المفتاح.
+            SOURCE_REPO="$SOURCE_REPO" SOURCE_WRITE_TOKEN="$SOURCE_WRITE_TOKEN" ENC="$ENC" python3 - <<'PYEOF' >"$RUNNER_TEMP/keystore-store.log" 2>&1 \
+              || { echo "FAILED: storing encrypted key in private repo"; exit 1; }
+          import base64, json, os, urllib.request
+          body = json.dumps({
+              "message": "Store encrypted showcase signing key v2 (public builder)",
+              "content": base64.b64encode(open(os.environ["ENC"], "rb").read()).decode(),
+              "branch": "main",
+          }).encode()
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/android-overlay/keystore-v2.enc.b64"
+          req = urllib.request.Request(url, data=body, method="PUT", headers={
+              "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "Content-Type": "application/json",
+          })
+          with urllib.request.urlopen(req) as r:
+              assert r.status in (200, 201)
+          PYEOF
+            echo "OK: signing key generated and stored encrypted in private repo"
+          else
+            echo "FAILED: checking stored key in private repo"; exit 1
+          fi
+          chmod 600 "$KS"
+          keytool -list -keystore "$KS" -storepass "$SIGNING_KEY_PASSWORD" \
+            -alias upload >"$RUNNER_TEMP/keytool.log" 2>&1 \
+            || { echo "FAILED: keystore alias/password check"; exit 1; }
+
+      # ai-control signing mirrors its own private workflow exactly:
+      # key generated in CI once, saved encrypted as .signing/keystore.enc
+      # in the PRIVATE source repo (never here), alias ai-control, the
+      # encryption password is also the keystore/key password. The mirror
+      # environment secret must hold the SAME value as the source repo's
+      # SIGNING_ENCRYPTION_PASSWORD or the saved key becomes unreadable.
+      - name: Restore or generate signing key (ai-control, output suppressed)
+        if: ${{ inputs.app == 'ai-control' }}
+        env:
+          SIGNING_ENCRYPTION_PASSWORD: ${{ secrets.AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD }}
+          SOURCE_REPO: ${{ secrets.AI_CONTROL_SOURCE_REPO }}
+          SOURCE_WRITE_TOKEN: ${{ secrets.AI_CONTROL_SOURCE_WRITE_TOKEN }}
+        run: |
+          set +x
+          [ -n "$SIGNING_ENCRYPTION_PASSWORD" ] && [ -n "$SOURCE_REPO" ] && [ -n "$SOURCE_WRITE_TOKEN" ] \
+            || { echo "FAILED: ai-control signing secrets missing"; exit 1; }
+          KS="$RUNNER_TEMP/ai-control.jks"
+          ENC="$RUNNER_TEMP/keystore.enc"
+          STATUS="$(SOURCE_REPO="$SOURCE_REPO" SOURCE_WRITE_TOKEN="$SOURCE_WRITE_TOKEN" ENC="$ENC" python3 - <<'PYEOF'
+          import base64, json, os, urllib.error, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/.signing/keystore.enc?ref=main"
+          req = urllib.request.Request(url, headers={
+              "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          })
+          try:
+              with urllib.request.urlopen(req) as r:
+                  data = json.load(r)
+          except urllib.error.HTTPError as e:
+              print("absent" if e.code == 404 else "error")
+              raise SystemExit(0)
+          except Exception:
+              print("error"); raise SystemExit(0)
+          open(os.environ["ENC"], "wb").write(base64.b64decode(data.get("content", "")))
+          print("present")
+          PYEOF
+          )"
+          if [ "$STATUS" = "present" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -in "$ENC" -out "$KS" \
+              -pass env:SIGNING_ENCRYPTION_PASSWORD 2>/dev/null \
+              || { echo "FAILED: stored key decrypt (password mismatch?)"; exit 1; }
+            echo "OK: signing key restored from private repo"
+          elif [ "$STATUS" = "absent" ]; then
+            keytool -genkeypair -keystore "$KS" -alias ai-control \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$SIGNING_ENCRYPTION_PASSWORD" \
+              -keypass "$SIGNING_ENCRYPTION_PASSWORD" \
+              -dname "CN=Ai Control, O=Abu Muadh, C=SY" \
+              >"$RUNNER_TEMP/keytool.log" 2>&1 \
+              || { echo "FAILED: key generation"; exit 1; }
+            openssl enc -aes-256-cbc -pbkdf2 -salt -in "$KS" -out "$ENC" \
+              -pass env:SIGNING_ENCRYPTION_PASSWORD 2>/dev/null \
+              || { echo "FAILED: key encryption"; exit 1; }
+            # Save before building: a later failure must not lose the key.
+            SOURCE_REPO="$SOURCE_REPO" SOURCE_WRITE_TOKEN="$SOURCE_WRITE_TOKEN" ENC="$ENC" python3 - <<'PYEOF' >"$RUNNER_TEMP/keystore-store.log" 2>&1 \
+              || { echo "FAILED: storing encrypted key in private repo"; exit 1; }
+          import base64, json, os, urllib.request
+          body = json.dumps({
+              "message": "Save encrypted signing key (public builder)",
+              "content": base64.b64encode(open(os.environ["ENC"], "rb").read()).decode(),
+              "branch": "main",
+          }).encode()
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/.signing/keystore.enc"
+          req = urllib.request.Request(url, data=body, method="PUT", headers={
+              "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "Content-Type": "application/json",
+          })
+          with urllib.request.urlopen(req) as r:
+              assert r.status in (200, 201)
+          PYEOF
+            echo "OK: signing key generated and stored encrypted in private repo"
+          else
+            echo "FAILED: checking stored key in private repo"; exit 1
+          fi
+          chmod 600 "$KS"
+          keytool -list -keystore "$KS" -storepass "$SIGNING_ENCRYPTION_PASSWORD" \
+            -alias ai-control >"$RUNNER_TEMP/keytool.log" 2>&1 \
+            || { echo "FAILED: keystore alias/password check"; exit 1; }
+
+      - name: Build signed release APK (output suppressed)
+        env:
+          STORE_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          KEY_ALIAS: upload
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD: ${{ secrets.AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD }}
+        run: |
+          set +x
+          if [ "$APP" = "ai-control" ]; then
+            cd "$RUNNER_TEMP/src"
+            KEYSTORE_PATH="$RUNNER_TEMP/ai-control.jks" \
+            KEYSTORE_PASSWORD="$AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD" \
+            KEY_ALIAS="ai-control" \
+            KEY_PASSWORD="$AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD" \
+            gradle assembleRelease --no-daemon \
+              >"$RUNNER_TEMP/gradle.log" 2>&1 \
+              || { echo "FAILED: gradle assembleRelease"; exit 1; }
+          else
+            cd "$RUNNER_TEMP/src/android"
+            ./gradlew --no-daemon assembleRelease \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+              -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+              >"$RUNNER_TEMP/gradle.log" 2>&1 \
+              || { echo "FAILED: gradle assembleRelease"; exit 1; }
+          fi
+          echo "OK: APK built"
+
+      - name: Verify APK identity and signature
+        env:
+          PACKAGE: ${{ steps.cfg.outputs.package }}
+          APK_NAME: ${{ steps.cfg.outputs.apk_name }}
+        run: |
+          set +x
+          if [ "$APP" = "ai-control" ]; then
+            APK="$(find "$RUNNER_TEMP/src/build/outputs/apk/release" -name '*-release.apk' | head -1)"
+          else
+            APK="$RUNNER_TEMP/src/android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          [ -f "$APK" ] || { echo "FAILED: APK missing"; exit 1; }
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)"
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)"
+          "$APKSIGNER" verify "$APK" >"$RUNNER_TEMP/verify.log" 2>&1 \
+            || { echo "FAILED: signature verify"; exit 1; }
+          BADGING="$("$AAPT2" dump badging "$APK" 2>/dev/null | head -1)"
+          echo "$BADGING" | grep -q "name='$PACKAGE'" \
+            || { echo "FAILED: package mismatch"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='$VERSION'" \
+            || { echo "FAILED: versionName mismatch"; exit 1; }
+          if [ "$APP" = "showcase" ]; then
+            "$AAPT2" dump permissions "$APK" 2>/dev/null \
+              | grep -q "android.permission.REQUEST_INSTALL_PACKAGES" \
+              || { echo "FAILED: install permission missing"; exit 1; }
+            "$AAPT2" dump permissions "$APK" 2>/dev/null \
+              | grep -q "android.permission.POST_NOTIFICATIONS" \
+              || { echo "FAILED: notifications permission missing"; exit 1; }
+          fi
+          cp "$APK" "$RUNNER_TEMP/$APK_NAME"
+          echo "OK: APK verified, $(stat -c%s "$RUNNER_TEMP/$APK_NAME") bytes"
+          sha256sum "$RUNNER_TEMP/$APK_NAME" | awk '{print "sha256: " $1}'
+
+      - name: Generate delta from previous mirror release
+        if: ${{ !inputs.skip_delta }}
+        id: delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ steps.cfg.outputs.package }}
+          APK_NAME: ${{ steps.cfg.outputs.apk_name }}
+          TAG_PREFIX: ${{ steps.cfg.outputs.tag_prefix }}
+        run: |
+          set +x
+          pip install --quiet bsdiff4 >"$RUNNER_TEMP/pip.log" 2>&1 \
+            || { echo "FAILED: bsdiff4 install"; exit 1; }
+          # السابق = أعلى إصدار مستقر منشور في المرآة أدنى من VERSION
+          # بفرز رقمي (لا ترتيب API)، مستثنياً المسودات والتمهيدي.
+          PREV_TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | TAG_PREFIX="$TAG_PREFIX" VERSION="$VERSION" python3 -c '
+          import json, os, re, sys
+          prefix = os.environ["TAG_PREFIX"]
+          target = tuple(int(p) for p in os.environ["VERSION"].split("."))
+          best = None
+          for rel in json.load(sys.stdin):
+              if rel.get("draft") or rel.get("prerelease"):
+                  continue
+              tag = rel.get("tag_name") or ""
+              m = re.fullmatch(re.escape(prefix) + r"(\d+)\.(\d+)\.(\d+)", tag)
+              if not m:
+                  continue
+              cand = tuple(int(p) for p in m.groups())
+              if cand < target and (best is None or cand > best[0]):
+                  best = (cand, tag)
+          print(best[1] if best else "")
+          ')"
+          if [ ! -f "$RUNNER_TEMP/src/scripts/make-delta.py" ]; then
+            echo "OK: source has no delta tool, full APK only"
+            echo "delta_file=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$PREV_TAG" ]; then
+            echo "OK: no previous stable release, no delta"
+            echo "delta_file=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          FROM="${PREV_TAG##*v}"
+          gh release download "$PREV_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$APK_NAME" --output "$RUNNER_TEMP/old.apk" --clobber \
+            >"$RUNNER_TEMP/delta.log" 2>&1 \
+            || { echo "FAILED: previous APK download ($PREV_TAG)"; exit 1; }
+          python3 "$RUNNER_TEMP/src/scripts/make-delta.py" \
+            --package "$PACKAGE" --from-version "$FROM" --to-version "$VERSION" \
+            --old "$RUNNER_TEMP/old.apk" --new "$RUNNER_TEMP/$APK_NAME" \
+            --out "$RUNNER_TEMP/update-from-$FROM.delta" \
+            >"$RUNNER_TEMP/delta.log" 2>&1 \
+            || { echo "FAILED: delta generation"; exit 1; }
+          echo "delta_file=update-from-$FROM.delta" >> "$GITHUB_OUTPUT"
+          echo "OK: delta from $FROM, $(stat -c%s "$RUNNER_TEMP/update-from-$FROM.delta") bytes"
+
+      - name: Publish release in this mirror (draft first)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.cfg.outputs.tag }}
+          TITLE: ${{ steps.cfg.outputs.title }}
+          APK_NAME: ${{ steps.cfg.outputs.apk_name }}
+          DELTA_FILE: ${{ steps.delta.outputs.delta_file }}
+        run: |
+          set +x
+          # إصدار منشور بنفس الوسم = توقف صريح، لا استبدال صامت لأصل عام
+          # (الاستبدال يكسر بصمة الدلتا التالية). مسودة سابقة تُستأنف.
+          STATE="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft --jq '.isDraft' 2>/dev/null || echo "absent")"
+          if [ "$STATE" = "false" ]; then
+            echo "FAILED: $TAG already published in mirror"; exit 1
+          fi
+          NOTES="$RUNNER_TEMP/src/docs/release-notes-showcase.md"
+          if [ "$APP" = "showcase" ] && [ "${{ inputs.skip_delta }}" = "true" ] && [ -f "$NOTES" ]; then
+            cp "$NOTES" "$RUNNER_TEMP/notes.md"
+            printf '\n\nتنبيه: تغيّر مفتاح التوقيع في هذا الإصدار. ألغِ تثبيت النسخة القديمة مرة واحدة ثم ثبّت هذه النسخة.\n' >> "$RUNNER_TEMP/notes.md"
+            NOTES="$RUNNER_TEMP/notes.md"
+          fi
+          if [ "$STATE" = "absent" ]; then
+            if [ -f "$NOTES" ]; then
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+                --title "$TITLE" --notes-file "$NOTES" \
+                >"$RUNNER_TEMP/publish.log" 2>&1 \
+                || { echo "FAILED: draft create"; exit 1; }
+            else
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+                --title "$TITLE" --notes "$TITLE" \
+                >"$RUNNER_TEMP/publish.log" 2>&1 \
+                || { echo "FAILED: draft create"; exit 1; }
+            fi
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            "$RUNNER_TEMP/$APK_NAME" >"$RUNNER_TEMP/publish.log" 2>&1 \
+            || { echo "FAILED: APK upload"; exit 1; }
+          if [ -n "$DELTA_FILE" ]; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              "$RUNNER_TEMP/$DELTA_FILE" >"$RUNNER_TEMP/publish.log" 2>&1 \
+              || { echo "FAILED: delta upload"; exit 1; }
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false \
+            >"$RUNNER_TEMP/publish.log" 2>&1 \
+            || { echo "FAILED: publish draft"; exit 1; }
+          echo "OK: published $TAG"
+          echo "### $TAG published" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up source and key material
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/src" "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/keystore-v2.enc.b64" \
+            "$RUNNER_TEMP/ai-control.jks" "$RUNNER_TEMP/keystore.enc" \
+            "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP"/*.log
+          echo "OK: cleanup"
