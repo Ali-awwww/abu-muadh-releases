@@ -424,7 +424,7 @@ jobs:
             KEY_PASSWORD="$AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD" \
             gradle assembleRelease --no-daemon \
               >"$RUNNER_TEMP/gradle.log" 2>&1 \
-              || { echo "FAILED: gradle assembleRelease"; exit 1; }
+              || { echo "FAILED: gradle assembleRelease"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
           else
             cd "$RUNNER_TEMP/src/android"
             ./gradlew --no-daemon assembleRelease \
@@ -433,7 +433,7 @@ jobs:
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
               >"$RUNNER_TEMP/gradle.log" 2>&1 \
-              || { echo "FAILED: gradle assembleRelease"; exit 1; }
+              || { echo "FAILED: gradle assembleRelease"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
           fi
           echo "OK: APK built"
 
