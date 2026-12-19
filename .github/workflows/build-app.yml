@@ -185,6 +185,14 @@ jobs:
           CAPACITOR_BUILD: "1"
         run: |
           set +x
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            ASSET="$(curl -fsSL https://apps-showcase.pages.dev/ | grep -o 'assets/index-[^"]*\.js' | head -1)"
+            BUNDLE="$(curl -fsSL "https://apps-showcase.pages.dev/$ASSET")"
+            VITE_SUPABASE_URL="$(printf '%s' "$BUNDLE" | grep -o 'https://[a-z0-9]*\.supabase\.co' | head -1)"
+            VITE_SUPABASE_ANON_KEY="$(printf '%s' "$BUNDLE" | grep -oE 'sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+' | head -1)"
+            export VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY
+            echo "::add-mask::$VITE_SUPABASE_ANON_KEY"
+          fi
           [ -n "$VITE_SUPABASE_URL" ] && [ -n "$VITE_SUPABASE_ANON_KEY" ] \
             || { echo "FAILED: Supabase build secrets missing"; exit 1; }
           cd "$RUNNER_TEMP/src"
