@@ -186,12 +186,17 @@ jobs:
         run: |
           set +x
           if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
-            ASSET="$(curl -fsSL https://apps-showcase.pages.dev/ | grep -o 'assets/index-[^"]*\.js' | head -1)"
-            BUNDLE="$(curl -fsSL "https://apps-showcase.pages.dev/$ASSET")"
-            VITE_SUPABASE_URL="$(printf '%s' "$BUNDLE" | grep -o 'https://[a-z0-9]*\.supabase\.co' | head -1)"
-            VITE_SUPABASE_ANON_KEY="$(printf '%s' "$BUNDLE" | grep -oE 'sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+' | head -1)"
+            UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+            ASSET="$(curl -fsSL -A "$UA" https://apps-showcase.pages.dev/ | grep -o 'assets/index-[^"]*\.js' | head -1)"
+            curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$ASSET" -o "$RUNNER_TEMP/index.js"
+            : > "$RUNNER_TEMP/all.js"
+            for f in $(grep -oE 'assets/[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/index.js" | sort -u); do
+              curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$f" >> "$RUNNER_TEMP/all.js" 2>/dev/null || true
+            done
+            VITE_SUPABASE_URL="$(grep -o 'https://[a-z0-9]*\.supabase\.co' "$RUNNER_TEMP/all.js" | head -1)"
+            VITE_SUPABASE_ANON_KEY="$(grep -oE 'sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+' "$RUNNER_TEMP/all.js" | head -1)"
             export VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY
-            echo "::add-mask::$VITE_SUPABASE_ANON_KEY"
+            [ -n "$VITE_SUPABASE_ANON_KEY" ] && echo "::add-mask::$VITE_SUPABASE_ANON_KEY"
           fi
           [ -n "$VITE_SUPABASE_URL" ] && [ -n "$VITE_SUPABASE_ANON_KEY" ] \
             || { echo "FAILED: Supabase build secrets missing"; exit 1; }
