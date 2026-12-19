@@ -46,9 +46,10 @@ class FakeGitHub:
         self.next_id += 1
         return self.next_id
 
-    def add_release(self, tag, draft, assets):
+    def add_release(self, tag, draft, assets, name=None, body=""):
         rel = {"id": self._new_id(), "tag_name": tag, "draft": draft,
-               "name": tag, "body": "", "assets": []}
+               "name": name if name is not None else tag, "body": body,
+               "assets": []}
         for name, data in assets.items():
             rel["assets"].append({"id": self._new_id(), "name": name,
                                    "size": len(data), "digest": digest_of(data)})
@@ -141,6 +142,11 @@ def source_release(tag, files):
 
 
 APP = {"id": "showcase", "sourceRepo": "apps-showcase"}
+
+
+def expected_name_body(tag, notes="notes"):
+    return (f"showcase {tag}",
+            f"مرآة إصدار من المستودع المصدر: https://example.test/{tag}\n\n{notes}")
 APK = b"fake-apk-bytes-v2"
 DELTA = b"fake-delta-bytes"
 
@@ -160,11 +166,13 @@ class MirrorTestCase(unittest.TestCase):
         (mirror.request, mirror.download_asset,
          mirror.TOKEN, mirror.SOURCE_TOKEN, mirror.DRY_RUN) = self._saved
 
-    def sync(self, files=None, tag="v1.0.25"):
+    def sync(self, files=None, tag="v1.0.25", body=None):
         files = files if files is not None else {"app.apk": APK, "app.delta": DELTA}
         self.fake.source_bytes.update(files)
-        return mirror.sync_release("Ali-awwww", "abu-muadh-releases",
-                                   APP, source_release(tag, files))
+        src = source_release(tag, files)
+        if body is not None:
+            src["body"] = body
+        return mirror.sync_release("Ali-awwww", "abu-muadh-releases", APP, src)
 
     def mutations(self):
         return [(m, u) for m, u, _ in self.fake.calls if m != "GET"]
@@ -228,7 +236,9 @@ class TestDraftSafePublish(MirrorTestCase):
         self.assertNotIn("app.apk", self.fake.download_calls)
 
     def test_idempotent_published_no_mutations(self):
-        self.fake.add_release("showcase-v1.0.25", draft=False,
+        name, body = expected_name_body("v1.0.25")
+        self.fake.add_release("showcase-v1.0.25", draft=False, name=name,
+                              body=body,
                               assets={"app.apk": APK, "app.delta": DELTA})
         self.sync()
         self.assertEqual(self.mutations(), [])
@@ -277,6 +287,69 @@ class TestReplacementSafety(MirrorTestCase):
         self.assertEqual({a["name"] for a in rel["assets"]},
                          {"app.apk", "app.delta"})
         self.assertEqual(self.fake.download_calls, [])
+
+
+class TestExtraAssetPruning(MirrorTestCase):
+    def test_extra_assets_in_published_release_deleted(self):
+        # Wanted assets already match (early-ok candidate) but the mirror
+        # also holds a withdrawn APK, a stale delta and an orphan temp:
+        # they must be pruned, other extensions and wanted assets kept.
+        name, body = expected_name_body("v1.0.25")
+        self.fake.add_release(
+            "showcase-v1.0.25", draft=False, name=name, body=body,
+            assets={"app.apk": APK, "app.delta": DELTA,
+                    "old-name.apk": b"withdrawn", "stale.delta": b"stale",
+                    "gone.apk.mirror-tmp": b"orphan", "notes.txt": b"keep"})
+        self.sync()
+        rel = self.fake.release("showcase-v1.0.25")
+        self.assertFalse(rel["draft"])
+        self.assertEqual({a["name"] for a in rel["assets"]},
+                         {"app.apk", "app.delta", "notes.txt"})
+        self.assertEqual(self.fake.download_calls, [])
+        self.assertEqual({m for m, _ in self.mutations()}, {"DELETE"})
+
+    def test_extra_asset_in_draft_deleted_before_publish(self):
+        self.fake.add_release(
+            "showcase-v1.0.25", draft=True,
+            assets={"app.apk": APK, "old-name.apk": b"withdrawn"})
+        self.sync()
+        rel = self.fake.release("showcase-v1.0.25")
+        self.assertFalse(rel["draft"])
+        self.assertEqual({a["name"] for a in rel["assets"]},
+                         {"app.apk", "app.delta"})
+        seq = [(m, u) for m, u, _ in self.fake.calls]
+        delete_i = next(i for i, (m, u) in enumerate(seq) if m == "DELETE")
+        publish_i = next(i for i, (m, u) in enumerate(seq)
+                         if m == "PATCH" and "/assets/" not in u)
+        self.assertLess(delete_i, publish_i,
+                        "extra must be gone before the draft goes public")
+
+    def test_failed_replacement_prunes_nothing(self):
+        # Upload failure: zero deletions — the extra and the old good
+        # asset both stay until a later run installs + verifies.
+        old = b"old-apk-bytes"
+        self.fake.add_release(
+            "showcase-v1.0.25", draft=False,
+            assets={"app.apk": old, "app.delta": DELTA,
+                    "old-name.apk": b"withdrawn"})
+        self.fake.fail_upload_names = {"app.apk.mirror-tmp"}
+        with self.assertRaises(Exception):
+            self.sync()
+        rel = self.fake.release("showcase-v1.0.25")
+        self.assertEqual({a["name"] for a in rel["assets"]},
+                         {"app.apk", "app.delta", "old-name.apk"})
+        self.assertEqual([m for m, _ in self.mutations() if m == "DELETE"], [])
+
+    def test_renamed_source_asset_prunes_old_name_after_install(self):
+        # Source re-uploaded the APK under a new name: new one installs
+        # and verifies first, then the old name is pruned.
+        self.fake.add_release(
+            "showcase-v1.0.25", draft=False,
+            assets={"app.apk": APK, "app.delta": DELTA})
+        self.sync(files={"app-v2.apk": APK, "app.delta": DELTA})
+        rel = self.fake.release("showcase-v1.0.25")
+        self.assertEqual({a["name"] for a in rel["assets"]},
+                         {"app-v2.apk", "app.delta"})
 
 
 class TestSourceToken(MirrorTestCase):
@@ -350,6 +423,70 @@ class TestSelection(unittest.TestCase):
         self.assertEqual([a["name"] for a in mirror.wanted_assets(rel)],
                          ["a.apk", "b.delta"])
 
+
+class TestKonanMirrorDefects(MirrorTestCase):
+    def test_previous_failure_does_not_block_current(self):
+        prev = source_release("v1.0.24", {"app.apk": APK})
+        curr = source_release("v1.0.25", {"app.apk": APK})
+        attempted = []
+        saved = (mirror.list_releases, mirror.select_current_previous,
+                 mirror.sync_release)
+        mirror.list_releases = lambda o, r, source=False: [curr, prev]
+        mirror.select_current_previous = lambda rels: (curr, prev)
+
+        def flaky(owner, repo, app, source):
+            attempted.append(source["tag_name"])
+            if source is prev:
+                raise RuntimeError("previous boom")
+            return "showcase-v1.0.25", "ok"
+
+        mirror.sync_release = flaky
+        try:
+            failures = mirror.sync_app("Ali-awwww", "abu-muadh-releases", APP)
+        finally:
+            (mirror.list_releases, mirror.select_current_previous,
+             mirror.sync_release) = saved
+        self.assertEqual(attempted, ["v1.0.24", "v1.0.25"],
+                         "current must be attempted after previous fails")
+        self.assertEqual(len(failures), 1)
+        self.assertIn("v1.0.24", failures[0])
+
+    def test_expired_source_token_public_source_still_mirrors(self):
+        for code in (401, 403):
+            with self.subTest(code=code):
+                self.fake.calls = []
+                self.fake.source_list_status = {"source-token": code,
+                                                "write-token": 200}
+                self.assertEqual(
+                    mirror.list_releases("Ali-awwww", "video-hunter",
+                                         source=True), [])
+
+    def test_expired_source_token_private_source_clear_error(self):
+        self.fake.source_list_status = {"source-token": 401,
+                                        "write-token": 404}
+        with self.assertRaises(RuntimeError) as ctx:
+            mirror.list_releases("Ali-awwww", "apps-showcase", source=True)
+        msg = str(ctx.exception)
+        self.assertIn("MIRROR_SOURCE_TOKEN", msg)
+        self.assertIn("401", msg)
+
+    def test_published_name_body_updated_without_redownload(self):
+        name, body = expected_name_body("v1.0.25", notes="old notes")
+        self.fake.add_release("showcase-v1.0.25", draft=False,
+                              name="stale name", body=body,
+                              assets={"app.apk": APK, "app.delta": DELTA})
+        self.sync(body="corrected download instructions")
+        rel = self.fake.release("showcase-v1.0.25")
+        exp_name, exp_body = expected_name_body(
+            "v1.0.25", notes="corrected download instructions")
+        self.assertEqual(rel["name"], exp_name)
+        self.assertEqual(rel["body"], exp_body)
+        self.assertEqual(self.fake.download_calls, [])
+        self.assertEqual({m for m, _ in self.mutations()}, {"PATCH"})
+        # second run: fully idempotent again
+        self.fake.calls = []
+        self.sync(body="corrected download instructions")
+        self.assertEqual(self.mutations(), [])
 
 if __name__ == "__main__":
     unittest.main()

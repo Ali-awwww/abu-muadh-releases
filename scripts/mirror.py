@@ -4,7 +4,9 @@
 Releases-only mirror: copies *.apk and *.delta assets, same file names,
 under a unique tag per app+version (e.g. sadiq-v1.6.3). Idempotent:
 existing assets with matching size and SHA-256 digest are skipped.
-Never deletes a release.
+Never deletes a release. Extra .apk/.delta assets no longer in the
+source release (and orphan .mirror-tmp temps) are pruned, but only
+after every wanted asset is installed and verified.
 
 Tokens (values are never printed or stored):
 - GITHUB_TOKEN: this repo's workflow token (contents: write here only).
@@ -15,7 +17,9 @@ Tokens (values are never printed or stored):
   (browser_download_url needs a browser session for private repos).
   Without it, public sources mirror as before and private ones fail with
   a clear per-app error; a token that does not cover a public source
-  falls back to a public read so public apps keep mirroring.
+  (404) or has expired/been revoked (401/403) falls back to a public
+  read so public apps keep mirroring; private sources then fail with a
+  clear error naming the token problem.
 
 Publish safety: a new mirror release is created as a DRAFT, every asset
 is downloaded, size+SHA-256 verified, uploaded and verified, and only
@@ -119,27 +123,40 @@ def list_releases(owner, repo, source=False):
     naming the missing secret, without affecting other apps."""
     if not source:
         return _list_releases(owner, repo, TOKEN)
+    auth_error = None
     if SOURCE_TOKEN:
         try:
             return _list_releases(owner, repo, SOURCE_TOKEN)
         except urllib.error.HTTPError as e:
-            if e.code != 404:
+            # 404: PAT does not cover this repo. 401/403: PAT expired or
+            # revoked. Either way fall back to a public read so public
+            # sources keep mirroring; a private source then fails below
+            # with a clear error naming the token problem.
+            if e.code not in (401, 403, 404):
                 raise
+            auth_error = e.code
     try:
         return _list_releases(owner, repo, TOKEN)
     except urllib.error.HTTPError as e:
-        if e.code != 404:
+        if e.code not in (401, 403, 404):
             raise
+        if auth_error in (401, 403):
+            raise RuntimeError(
+                f"source repo {owner}/{repo} not readable: "
+                f"MIRROR_SOURCE_TOKEN was rejected (HTTP {auth_error} — "
+                "expired or revoked) and the repo is not publicly "
+                "readable; renew the PAT (Contents: read) and update the "
+                "MIRROR_SOURCE_TOKEN Actions secret") from e
         if SOURCE_TOKEN:
             raise RuntimeError(
-                f"source repo {owner}/{repo} not readable (HTTP 404): "
+                f"source repo {owner}/{repo} not readable (HTTP {e.code}): "
                 "MIRROR_SOURCE_TOKEN is set but cannot read it — check the "
                 "PAT covers this repo with Contents: read") from e
         raise RuntimeError(
-            f"source repo {owner}/{repo} not readable (HTTP 404): private "
-            "source repos need the MIRROR_SOURCE_TOKEN Actions secret "
-            "(read-only PAT, Contents: read); public repos mirror without it"
-        ) from e
+            f"source repo {owner}/{repo} not readable (HTTP {e.code}): "
+            "private source repos need the MIRROR_SOURCE_TOKEN Actions "
+            "secret (read-only PAT, Contents: read); public repos mirror "
+            "without it") from e
 
 
 class StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -206,6 +223,16 @@ def asset_matches(existing, source_asset):
          or existing.get("digest") == source_asset["digest"])
 
 
+def extra_assets(mirror_assets, wanted):
+    """Mirror assets to prune: .apk/.delta no longer in the source list,
+    plus orphan .mirror-tmp temps. Wanted names and other extensions
+    are never pruned."""
+    wanted_names = {a["name"] for a in wanted}
+    return [a for a in mirror_assets
+            if a["name"] not in wanted_names
+            and a["name"].lower().endswith((".apk", ".delta", TMP_SUFFIX))]
+
+
 def find_release(owner, repo, tag):
     """Existing mirror release for tag, published preferred over draft.
     Listed rather than fetched by tag: a draft's tag does not exist as a
@@ -250,7 +277,11 @@ def sync_release(owner, mirror_repo, app, source):
             print(f"  staged {asset['name']} (temp asset from interrupted run)")
         else:
             to_download.append(asset)
-    if existing and not existing.get("draft") and not staged and not to_download:
+    name_body_stale = bool(existing) and (
+        existing.get("name") != name or (existing.get("body") or "") != body)
+    if existing and not existing.get("draft") and not staged and not to_download \
+            and not extra_assets(existing_assets.values(), assets) \
+            and not name_body_stale:
         return tag, "ok"
 
     downloaded = {}
@@ -313,7 +344,8 @@ def sync_release(owner, mirror_repo, app, source):
 
         # Final completeness check before anything becomes public.
         _, final_assets = request(
-            "GET", f"{API}/repos/{owner}/{mirror_repo}/releases/{rel['id']}/assets")
+            "GET", f"{API}/repos/{owner}/{mirror_repo}/releases/{rel['id']}"
+                   "/assets?per_page=100")
         final = {a["name"]: a for a in final_assets}
         incomplete = [a["name"] for a in assets
                       if not asset_matches(final.get(a["name"]), a)]
@@ -321,10 +353,24 @@ def sync_release(owner, mirror_repo, app, source):
             raise RuntimeError(
                 f"{tag} incomplete {incomplete}; left unpublished for retry")
 
+        # Prune extras only now: every wanted asset is installed and
+        # verified, so a failure above deleted nothing extra, and a
+        # draft still goes public only after the prune.
+        for extra in extra_assets(final_assets, assets):
+            request("DELETE",
+                    f"{API}/repos/{owner}/{mirror_repo}/releases/assets/{extra['id']}")
+            print(f"  pruned extra {extra['name']}")
+
         if rel.get("draft"):
             request("PATCH", f"{API}/repos/{owner}/{mirror_repo}/releases/{rel['id']}",
                     {"draft": False, "name": name, "body": body})
             print(f"  published {tag}")
+        elif name_body_stale:
+            # Source name/notes edited after first publish: converge the
+            # mirror's name/body too, even when assets already match.
+            request("PATCH", f"{API}/repos/{owner}/{mirror_repo}/releases/{rel['id']}",
+                    {"name": name, "body": body})
+            print(f"  updated name/body of {tag}")
     finally:
         for path in downloaded.values():
             try:
@@ -332,6 +378,29 @@ def sync_release(owner, mirror_repo, app, source):
             except OSError:
                 pass
     return tag, "ok"
+
+
+def sync_app(owner, mirror_repo, app):
+    """Sync one app's previous + current releases. Each release gets its
+    own try: a failing previous must never block the current (the one
+    users download), and failures are collected, not raised."""
+    try:
+        releases = list_releases(owner, app["sourceRepo"], source=True)
+        current, previous = select_current_previous(releases)
+        if not current:
+            raise RuntimeError("no usable release found")
+    except Exception as e:  # keep going: one app must not block the others
+        print(f"[{app['id']}] FAILED: {e}", file=sys.stderr)
+        return [f"{app['id']}: {e}"]
+    failures = []
+    for source in [x for x in (previous, current) if x]:
+        try:
+            sync_release(owner, mirror_repo, app, source)
+        except Exception as e:
+            failures.append(f"{app['id']} {source['tag_name']}: {e}")
+            print(f"[{app['id']}] FAILED {source['tag_name']}: {e}",
+                  file=sys.stderr)
+    return failures
 
 
 def main():
@@ -344,16 +413,7 @@ def main():
           + ("present" if SOURCE_TOKEN else "absent — public sources only"))
     failures = []
     for app in manifest["apps"]:
-        try:
-            releases = list_releases(owner, app["sourceRepo"], source=True)
-            current, previous = select_current_previous(releases)
-            if not current:
-                raise RuntimeError("no usable release found")
-            for source in [x for x in (previous, current) if x]:
-                sync_release(owner, mirror_repo, app, source)
-        except Exception as e:  # keep going: partial failure must not block others
-            failures.append(f"{app['id']}: {e}")
-            print(f"[{app['id']}] FAILED: {e}", file=sys.stderr)
+        failures.extend(sync_app(owner, mirror_repo, app))
     if failures:
         print("FAILURES:\n" + "\n".join(failures), file=sys.stderr)
         return 1
