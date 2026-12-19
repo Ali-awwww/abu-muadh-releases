@@ -235,23 +235,8 @@ jobs:
             sed -i -E "s/versionName \"[^"]*\"/versionName \"$VERSION\"/" android/app/build.gradle
             if [ -f android-overlay/app/google-services.json ]; then
               cp android-overlay/app/google-services.json android/app/google-services.json
-              python3 - <<'PYEOF'
-          import pathlib
-          root = pathlib.Path("android/build.gradle")
-          text = root.read_text()
-          if "google-services" not in text:
-              text = text.replace(
-                  "classpath 'com.android.tools.build:gradle",
-                  "classpath 'com.google.gms:google-services:4.4.2'\n        classpath 'com.android.tools.build:gradle",
-                  1,
-              )
-              root.write_text(text)
-          app = pathlib.Path("android/app/build.gradle")
-          text = app.read_text()
-          if "com.google.gms.google-services" not in text:
-              text += "\napply plugin: 'com.google.gms.google-services'\n"
-              app.write_text(text)
-          PYEOF
+              grep -q "google-services" android/build.gradle || sed -i "s|classpath 'com.android.tools.build:gradle|classpath 'com.google.gms:google-services:4.4.2'\n        classpath 'com.android.tools.build:gradle|" android/build.gradle
+              grep -q "com.google.gms.google-services" android/app/build.gradle || printf "\napply plugin: 'com.google.gms.google-services'\n" >> android/app/build.gradle
             fi
             node_modules/.bin/cap sync android
           } >"$RUNNER_TEMP/android-gen.log" 2>&1 \
