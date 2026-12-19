@@ -93,7 +93,7 @@ jobs:
         env:
           SHOWCASE_SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
           AI_CONTROL_SOURCE_REPO: ${{ secrets.AI_CONTROL_SOURCE_REPO }}
-          SOURCE_TOKEN: ${{ secrets.MIRROR_SOURCE_TOKEN }}
+          SOURCE_TOKEN: ${{ inputs.app == 'ai-control' && secrets.AI_CONTROL_SOURCE_WRITE_TOKEN || secrets.SOURCE_WRITE_TOKEN }}
         run: |
           set +x
           case "$APP" in
