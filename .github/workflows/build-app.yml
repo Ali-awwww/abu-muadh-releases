@@ -26,6 +26,7 @@ on:
         options:
           - showcase
           - ai-control
+          - phone-agent
       version:
         description: "الإصدار X.Y.Z — يجب أن يطابق إصدار المصدر عند المرجع"
         type: string
@@ -84,6 +85,13 @@ jobs:
               echo "apk_name=ai-control.apk" >> "$GITHUB_OUTPUT"
               echo "title=تحكم AI $VERSION" >> "$GITHUB_OUTPUT"
               ;;
+            phone-agent)
+              echo "tag=phone-agent-v$VERSION" >> "$GITHUB_OUTPUT"
+              echo "tag_prefix=phone-agent-v" >> "$GITHUB_OUTPUT"
+              echo "package=com.aistudio.sahmagent.kqvzmt" >> "$GITHUB_OUTPUT"
+              echo "apk_name=agent-muadh.apk" >> "$GITHUB_OUTPUT"
+              echo "title=الوكيل معاذ $VERSION" >> "$GITHUB_OUTPUT"
+              ;;
             *)
               echo "FAILED: unknown app"; exit 1 ;;
           esac
@@ -93,12 +101,14 @@ jobs:
         env:
           SHOWCASE_SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
           AI_CONTROL_SOURCE_REPO: ${{ secrets.AI_CONTROL_SOURCE_REPO }}
-          SOURCE_TOKEN: ${{ inputs.app == 'ai-control' && secrets.AI_CONTROL_SOURCE_WRITE_TOKEN || secrets.SOURCE_WRITE_TOKEN }}
+          AGENT_SOURCE_REPO: ${{ secrets.AGENT_SOURCE_REPO }}
+          SOURCE_TOKEN: ${{ inputs.app == 'ai-control' && secrets.AI_CONTROL_SOURCE_WRITE_TOKEN || inputs.app == 'phone-agent' && secrets.AGENT_SOURCE_WRITE_TOKEN || secrets.SOURCE_WRITE_TOKEN }}
         run: |
           set +x
           case "$APP" in
             showcase) SOURCE_REPO="$SHOWCASE_SOURCE_REPO" ;;
             ai-control) SOURCE_REPO="$AI_CONTROL_SOURCE_REPO" ;;
+            phone-agent) SOURCE_REPO="$AGENT_SOURCE_REPO" ;;
           esac
           [ -n "$SOURCE_REPO" ] && [ -n "$SOURCE_TOKEN" ] \
             || { echo "FAILED: source secrets missing"; exit 1; }
@@ -117,6 +127,7 @@ jobs:
           case "$APP" in
             showcase) [ -f "$SRC/package.json" ] ;;
             ai-control) [ -f "$SRC/build.gradle.kts" ] ;;
+            phone-agent) [ -f "$SRC/app/build.gradle.kts" ] ;;
           esac || { echo "FAILED: source layout"; exit 1; }
           echo "OK: source fetched"
 
@@ -127,7 +138,7 @@ jobs:
           node-version: 22
 
       - name: Set up Java 21
-        if: ${{ inputs.app == 'showcase' }}
+        if: ${{ inputs.app == 'showcase' || inputs.app == 'phone-agent' }}
         uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -166,6 +177,9 @@ jobs:
           if [ "$APP" = "ai-control" ]; then
             SRC_VERSION="$(grep -o 'versionName = "[^"]*"' build.gradle.kts | head -1 | cut -d'"' -f2)"
             CODE="$(grep -o 'versionCode = [0-9]*' build.gradle.kts | head -1 | grep -o '[0-9]*')"
+          elif [ "$APP" = "phone-agent" ]; then
+            SRC_VERSION="$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | head -1 | cut -d'"' -f2)"
+            CODE="$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | head -1 | grep -o '[0-9]*')"
           else
             SRC_VERSION="$(node -e "console.log(require('./package.json').version)")"
             CODE="$(node -e "console.log(require('./package.json').versionCode)")"
@@ -247,11 +261,11 @@ jobs:
           echo "OK: android project"
 
       - name: Restore or generate signing key (Ali password only)
-        if: ${{ inputs.app == 'showcase' }}
+        if: ${{ inputs.app == 'showcase' || inputs.app == 'phone-agent' }}
         env:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
-          SOURCE_WRITE_TOKEN: ${{ secrets.SOURCE_WRITE_TOKEN }}
+          SOURCE_REPO: ${{ inputs.app == 'phone-agent' && secrets.AGENT_SOURCE_REPO || secrets.SHOWCASE_SOURCE_REPO }}
+          SOURCE_WRITE_TOKEN: ${{ inputs.app == 'phone-agent' && secrets.AGENT_SOURCE_WRITE_TOKEN || secrets.SOURCE_WRITE_TOKEN }}
         run: |
           set +x
           [ -n "$SIGNING_KEY_PASSWORD" ] && [ -n "$SOURCE_REPO" ] && [ -n "$SOURCE_WRITE_TOKEN" ] \
@@ -260,11 +274,13 @@ jobs:
             || { echo "FAILED: SIGNING_KEY_PASSWORD must be at least 12 characters"; exit 1; }
           KS="$RUNNER_TEMP/release.keystore"
           ENC="$RUNNER_TEMP/keystore-v2.enc.b64"
+          if [ "$APP" = "phone-agent" ]; then KEY_PATH=".signing/keystore-v2.enc.b64"; else KEY_PATH="android-overlay/keystore-v2.enc.b64"; fi
+          export KEY_PATH
           # المفتاح المشفر يعيش في المستودع الخاص فقط، لا في هذه المرآة
           # العامة. نقرأه عبر API؛ غيابه (404) يعني أول بناء بالمفتاح الجديد.
           STATUS="$(SOURCE_REPO="$SOURCE_REPO" SOURCE_WRITE_TOKEN="$SOURCE_WRITE_TOKEN" ENC="$ENC" python3 - <<'PYEOF'
           import base64, json, os, urllib.error, urllib.request
-          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/android-overlay/keystore-v2.enc.b64?ref=main"
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/{os.environ['KEY_PATH']}?ref=main"
           req = urllib.request.Request(url, headers={
               "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
               "Accept": "application/vnd.github+json",
@@ -303,11 +319,11 @@ jobs:
               || { echo "FAILED: storing encrypted key in private repo"; exit 1; }
           import base64, json, os, urllib.request
           body = json.dumps({
-              "message": "Store encrypted showcase signing key v2 (public builder)",
+              "message": "Store encrypted signing key v2 (public builder)",
               "content": base64.b64encode(open(os.environ["ENC"], "rb").read()).decode(),
               "branch": "main",
           }).encode()
-          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/android-overlay/keystore-v2.enc.b64"
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/{os.environ['KEY_PATH']}"
           req = urllib.request.Request(url, data=body, method="PUT", headers={
               "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
               "Accept": "application/vnd.github+json",
@@ -425,6 +441,16 @@ jobs:
             gradle assembleRelease --no-daemon \
               >"$RUNNER_TEMP/gradle.log" 2>&1 \
               || { echo "FAILED: gradle assembleRelease"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
+          elif [ "$APP" = "phone-agent" ]; then
+            cd "$RUNNER_TEMP/src"
+            chmod +x gradlew
+            ./gradlew --no-daemon assembleRelease \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+              -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+              >"$RUNNER_TEMP/gradle.log" 2>&1 \
+              || { echo "FAILED: gradle assembleRelease"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
           else
             cd "$RUNNER_TEMP/src/android"
             ./gradlew --no-daemon assembleRelease \
@@ -445,6 +471,8 @@ jobs:
           set +x
           if [ "$APP" = "ai-control" ]; then
             APK="$(find "$RUNNER_TEMP/src/build/outputs/apk/release" -name '*-release.apk' | head -1)"
+          elif [ "$APP" = "phone-agent" ]; then
+            APK="$(find "$RUNNER_TEMP/src/app/build/outputs/apk/release" -name '*.apk' | head -1)"
           else
             APK="$RUNNER_TEMP/src/android/app/build/outputs/apk/release/app-release.apk"
           fi
@@ -543,6 +571,10 @@ jobs:
             echo "FAILED: $TAG already published in mirror"; exit 1
           fi
           NOTES="$RUNNER_TEMP/src/docs/release-notes-showcase.md"
+          if [ "$APP" = "phone-agent" ]; then
+            NOTES="$RUNNER_TEMP/notes.md"
+            printf '## ما الجديد\n\n- «الوكيل معاذ» الجديد كلياً: مساعد شخصي عربي بمحادثة وذاكرة ومهام محلية، وتحكم بالهاتف بعد موافقتك خطوة بخطوة.\n- هذا الإصدار يحل محل النسخة السابقة في المعرض. الحزمة ومفتاح التوقيع جديدان: ثبّت الجديد بجانب القديم مرة واحدة، جرّبه، ثم احذف القديم.\n- الموقع محدّث: https://apps-showcase.pages.dev\n' > "$NOTES"
+          fi
           if [ "$APP" = "showcase" ] && [ "${{ inputs.skip_delta }}" = "true" ] && [ -f "$NOTES" ]; then
             cp "$NOTES" "$RUNNER_TEMP/notes.md"
             printf '\n\nتنبيه: تغيّر مفتاح التوقيع في هذا الإصدار. ألغِ تثبيت النسخة القديمة مرة واحدة ثم ثبّت هذه النسخة.\n' >> "$RUNNER_TEMP/notes.md"
