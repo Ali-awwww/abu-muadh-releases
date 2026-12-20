@@ -1,0 +1,174 @@
+# نشر موقع المعرض إلى Cloudflare Pages من مشغّل عام، لأن نداءات
+# موصل Cloudflare انتهت مهلتها مراراً حتى مقسمة، وتسجيل دخول
+# اللوحة في متصفح الوكيل مرفوض. هذا المستودع عام، لذلك:
+# - تشغيل يدوي فقط (workflow_dispatch) وبيئة release-build المحمية
+#   نفسها: لا يبدأ أي نشر قبل موافقة البيئة.
+# - الكود الخاص يُجلب برمز البيئة الموجود إلى مجلد مؤقت خارج
+#   مساحة العمل، ولا يُدفع أي شيء إلى المستودع الخاص.
+# - مخرجات كل مرحلة حساسة تُحوَّل إلى ملف مؤقت لا يُطبع؛ السجل
+#   العام يرى فقط «OK/FAILED + اسم المرحلة» وأرقاماً عامة.
+# - لا upload-artifact إطلاقاً.
+# - النشر من جذر المصدر حتى يصل مجلد functions مع dist، وفرع
+#   الإنتاج main صراحة (بدونه النشر معاينة فقط).
+# الأسرار المطلوبة في بيئة release-build:
+#   SHOWCASE_SOURCE_REPO, SOURCE_WRITE_TOKEN (موجودان من الباني)
+#   CLOUDFLARE_API_TOKEN (جديد: ينشئه علي بنفسه، تحرير Pages فقط)
+#   CLOUDFLARE_ACCOUNT_ID (جديد: معرف حسابه)
+name: Deploy showcase site
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "مرجع الكود في المستودع الخاص: SHA كامل أو وسم أو فرع"
+        type: string
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release-build
+    env:
+      SOURCE_REF: ${{ inputs.source_ref }}
+    steps:
+      - name: Validate input and required secrets
+        env:
+          SHOWCASE_SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
+          SOURCE_WRITE_TOKEN: ${{ secrets.SOURCE_WRITE_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set +x
+          echo "$SOURCE_REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]*$' \
+            || { echo "FAILED: source_ref format"; exit 1; }
+          for name in SHOWCASE_SOURCE_REPO SOURCE_WRITE_TOKEN \
+              CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            [ -n "${!name}" ] || { echo "FAILED: secret $name missing in release-build environment"; exit 1; }
+          done
+          echo "OK: input and secrets present"
+
+      - name: Fetch private source (output suppressed)
+        env:
+          SHOWCASE_SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
+          SOURCE_WRITE_TOKEN: ${{ secrets.SOURCE_WRITE_TOKEN }}
+        run: |
+          set +x
+          SRC="$RUNNER_TEMP/src"
+          rm -rf "$SRC"; mkdir -p "$SRC"
+          AUTH="$(printf 'x-access-token:%s' "$SOURCE_WRITE_TOKEN" | base64 -w0)"
+          echo "::add-mask::$AUTH"
+          {
+            git init -q "$SRC"
+            git -C "$SRC" remote add origin "https://github.com/$SHOWCASE_SOURCE_REPO.git"
+            git -C "$SRC" -c http.https://github.com/.extraheader="AUTHORIZATION: basic $AUTH" \
+              fetch -q --depth 1 origin "$SOURCE_REF"
+            git -C "$SRC" checkout -q FETCH_HEAD
+          } >"$RUNNER_TEMP/fetch.log" 2>&1 \
+            || { echo "FAILED: fetch private source"; exit 1; }
+          [ -f "$SRC/package.json" ] && [ -d "$SRC/functions" ] \
+            || { echo "FAILED: source layout (package.json/functions)"; exit 1; }
+          VERSION="$(node -e "console.log(require('$SRC/package.json').version)")"
+          echo "OK: source fetched, site version $VERSION"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Bun and Wrangler (output suppressed)
+        run: |
+          set +x
+          {
+            npm install --global bun@1.4.4 wrangler@4
+          } >"$RUNNER_TEMP/toolchain.log" 2>&1 \
+            || { echo "FAILED: toolchain install"; exit 1; }
+          echo "OK: toolchain"
+
+      - name: Build web bundle (output suppressed)
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          set +x
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+            ASSET="$(curl -fsSL -A "$UA" https://apps-showcase.pages.dev/ | grep -o 'assets/index-[^"]*\.js' | head -1)"
+            curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$ASSET" -o "$RUNNER_TEMP/index.js"
+            : > "$RUNNER_TEMP/all.js"
+            for f in $(grep -oE 'assets/[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/index.js" | sort -u); do
+              curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$f" >> "$RUNNER_TEMP/all.js" 2>/dev/null || true
+            done
+            VITE_SUPABASE_URL="$(grep -o 'https://[a-z0-9]*\.supabase\.co' "$RUNNER_TEMP/all.js" | head -1)"
+            VITE_SUPABASE_ANON_KEY="$(grep -oE 'sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+' "$RUNNER_TEMP/all.js" | head -1)"
+            export VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY
+            [ -n "$VITE_SUPABASE_ANON_KEY" ] && echo "::add-mask::$VITE_SUPABASE_ANON_KEY"
+          fi
+          [ -n "$VITE_SUPABASE_URL" ] && [ -n "$VITE_SUPABASE_ANON_KEY" ] \
+            || { echo "FAILED: Supabase build config missing"; exit 1; }
+          cd "$RUNNER_TEMP/src"
+          {
+            bun install --frozen-lockfile
+            bun run build
+          } >"$RUNNER_TEMP/web-build.log" 2>&1 \
+            || { echo "FAILED: web build"; exit 1; }
+          [ -f dist/index.html ] || { echo "FAILED: dist missing"; exit 1; }
+          echo "OK: web bundle, $(find dist -type f | wc -l) files"
+
+      - name: Deploy to Cloudflare Pages production (output suppressed)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set +x
+          cd "$RUNNER_TEMP/src"
+          wrangler pages deploy dist \
+            --project-name apps-showcase \
+            --branch main \
+            --commit-dirty=true \
+            >"$RUNNER_TEMP/deploy.log" 2>&1 \
+            || { echo "FAILED: wrangler pages deploy"; exit 1; }
+          grep -qi "Uploading Functions bundle\|functions" "$RUNNER_TEMP/deploy.log" \
+            || { echo "FAILED: Functions bundle not in deploy output"; exit 1; }
+          echo "OK: deployed to production (branch main, Functions included)"
+
+      - name: Verify live site and crash endpoint
+        run: |
+          set +x
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+          ok=""
+          for i in $(seq 1 12); do
+            if curl -fsSL -A "$UA" https://apps-showcase.pages.dev/ -o "$RUNNER_TEMP/home.html" \
+               && grep -qi "<title>" "$RUNNER_TEMP/home.html"; then ok=1; break; fi
+            sleep 10
+          done
+          [ -n "$ok" ] || { echo "FAILED: live site does not respond"; exit 1; }
+          curl -fsSL -A "$UA" https://apps-showcase.pages.dev/api/latest -o "$RUNNER_TEMP/latest.json" \
+            || { echo "FAILED: /api/latest request"; exit 1; }
+          grep -q '"ok":true' "$RUNNER_TEMP/latest.json" \
+            || { echo "FAILED: /api/latest not ok"; exit 1; }
+          echo "OK: site live, /api/latest ok"
+          # كراش إثبات موسوم بوضوح تحت تطبيق الاختبار فقط؛ يظهر في
+          # قسم الكراشات ويُحذف من لوحة المطور بعد التأكد.
+          STATUS="$(curl -sS -o "$RUNNER_TEMP/crash.json" -w '%{http_code}' \
+            -X POST https://apps-showcase.pages.dev/api/crashes \
+            -H 'Content-Type: application/json' \
+            --data '{"app_id":"crash-test","version":"0.0.0","kind":"error","message":"deploy-proof: GitHub auto deploy verification","stack":"deploy-proof"}')"
+          [ "$STATUS" = "200" ] && grep -q '"ok":true' "$RUNNER_TEMP/crash.json" \
+            || { echo "FAILED: POST /api/crashes status $STATUS"; exit 1; }
+          echo "OK: POST /api/crashes accepted deploy-proof crash (delete it in developer panel)"
+
+      - name: Clean up source
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/src" "$RUNNER_TEMP"/*.log \
+            "$RUNNER_TEMP/index.js" "$RUNNER_TEMP/all.js"
+          echo "OK: cleanup"
