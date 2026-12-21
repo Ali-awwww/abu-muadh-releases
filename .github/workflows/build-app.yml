@@ -27,6 +27,8 @@ on:
           - showcase
           - ai-control
           - phone-agent
+          - cloner
+          - vibe
       version:
         description: "الإصدار X.Y.Z — يجب أن يطابق إصدار المصدر عند المرجع"
         type: string
@@ -92,6 +94,20 @@ jobs:
               echo "apk_name=agent-muadh.apk" >> "$GITHUB_OUTPUT"
               echo "title=الوكيل معاذ $VERSION" >> "$GITHUB_OUTPUT"
               ;;
+            cloner)
+              echo "tag=cloner-v$VERSION" >> "$GITHUB_OUTPUT"
+              echo "tag_prefix=cloner-v" >> "$GITHUB_OUTPUT"
+              echo "package=com.abumuadh.cloner" >> "$GITHUB_OUTPUT"
+              echo "apk_name=cloner.apk" >> "$GITHUB_OUTPUT"
+              echo "title=ناسخ أبو معاذ $VERSION" >> "$GITHUB_OUTPUT"
+              ;;
+            vibe)
+              echo "tag=vibe-v$VERSION" >> "$GITHUB_OUTPUT"
+              echo "tag_prefix=vibe-v" >> "$GITHUB_OUTPUT"
+              echo "package=com.abumuadh.vibecoding" >> "$GITHUB_OUTPUT"
+              echo "apk_name=app-release.apk" >> "$GITHUB_OUTPUT"
+              echo "title=فايب كودينغ $VERSION" >> "$GITHUB_OUTPUT"
+              ;;
             *)
               echo "FAILED: unknown app"; exit 1 ;;
           esac
@@ -102,13 +118,17 @@ jobs:
           SHOWCASE_SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
           AI_CONTROL_SOURCE_REPO: ${{ secrets.AI_CONTROL_SOURCE_REPO }}
           AGENT_SOURCE_REPO: ${{ secrets.AGENT_SOURCE_REPO }}
-          SOURCE_TOKEN: ${{ inputs.app == 'ai-control' && secrets.AI_CONTROL_SOURCE_WRITE_TOKEN || inputs.app == 'phone-agent' && secrets.AGENT_SOURCE_WRITE_TOKEN || secrets.SOURCE_WRITE_TOKEN }}
+          CLONER_SOURCE_REPO: ${{ secrets.CLONER_SOURCE_REPO }}
+          VIBE_SOURCE_REPO: ${{ secrets.VIBE_SOURCE_REPO }}
+          SOURCE_TOKEN: ${{ inputs.app == 'ai-control' && secrets.AI_CONTROL_SOURCE_WRITE_TOKEN || inputs.app == 'phone-agent' && secrets.AGENT_SOURCE_WRITE_TOKEN || inputs.app == 'cloner' && secrets.CLONER_SOURCE_WRITE_TOKEN || inputs.app == 'vibe' && secrets.VIBE_SOURCE_TOKEN || secrets.SOURCE_WRITE_TOKEN }}
         run: |
           set +x
           case "$APP" in
             showcase) SOURCE_REPO="$SHOWCASE_SOURCE_REPO" ;;
             ai-control) SOURCE_REPO="$AI_CONTROL_SOURCE_REPO" ;;
             phone-agent) SOURCE_REPO="$AGENT_SOURCE_REPO" ;;
+            cloner) SOURCE_REPO="$CLONER_SOURCE_REPO" ;;
+            vibe) SOURCE_REPO="$VIBE_SOURCE_REPO" ;;
           esac
           [ -n "$SOURCE_REPO" ] && [ -n "$SOURCE_TOKEN" ] \
             || { echo "FAILED: source secrets missing"; exit 1; }
@@ -127,7 +147,7 @@ jobs:
           case "$APP" in
             showcase) [ -f "$SRC/package.json" ] ;;
             ai-control) [ -f "$SRC/build.gradle.kts" ] ;;
-            phone-agent) [ -f "$SRC/app/build.gradle.kts" ] ;;
+            phone-agent|cloner|vibe) [ -f "$SRC/app/build.gradle.kts" ] ;;
           esac || { echo "FAILED: source layout"; exit 1; }
           echo "OK: source fetched"
 
@@ -138,11 +158,23 @@ jobs:
           node-version: 22
 
       - name: Set up Java 21
-        if: ${{ inputs.app == 'showcase' || inputs.app == 'phone-agent' }}
+        if: ${{ inputs.app == 'showcase' || inputs.app == 'phone-agent' || inputs.app == 'cloner' || inputs.app == 'vibe' }}
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
+
+      - name: Set up Gradle 8.14.3 (cloner, no wrapper in source)
+        if: ${{ inputs.app == 'cloner' }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Set up Gradle 9.3.1 (vibe)
+        if: ${{ inputs.app == 'vibe' }}
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: "9.3.1"
 
       - name: Set up Java 17 and Gradle 8.14.3 (ai-control, no wrapper in source)
         if: ${{ inputs.app == 'ai-control' }}
@@ -177,7 +209,7 @@ jobs:
           if [ "$APP" = "ai-control" ]; then
             SRC_VERSION="$(grep -o 'versionName = "[^"]*"' build.gradle.kts | head -1 | cut -d'"' -f2)"
             CODE="$(grep -o 'versionCode = [0-9]*' build.gradle.kts | head -1 | grep -o '[0-9]*')"
-          elif [ "$APP" = "phone-agent" ]; then
+          elif [ "$APP" = "phone-agent" ] || [ "$APP" = "cloner" ] || [ "$APP" = "vibe" ]; then
             SRC_VERSION="$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | head -1 | cut -d'"' -f2)"
             CODE="$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | head -1 | grep -o '[0-9]*')"
           else
@@ -424,12 +456,146 @@ jobs:
             -alias ai-control >"$RUNNER_TEMP/keytool.log" 2>&1 \
             || { echo "FAILED: keystore alias/password check"; exit 1; }
 
+      # cloner signing ROTATED by Ali explicit order 2026-12-21
+      # ("rotate a new key for the cloner and build it"): the old
+      # KEYSTORE_PASSWORD value was generated in a browser round and
+      # never reported, so same-key signing is impossible. New RSA
+      # 4096 key is generated ONCE inside this build, encrypted with
+      # the existing environment secret SIGNING_KEY_PASSWORD (Ali set
+      # it himself; no new value passes through chat), and stored in
+      # the private cloner repo as signing/keystore-v2.enc.b64 BEFORE
+      # building. Later builds RESTORE that rotated key - generation
+      # never repeats, so no build silently rotates again. First
+      # rotated release ships full APK only (delta step is skipped
+      # when rotated_new=true; brief also passes skip_delta=true).
+      - name: Rotate or restore signing key (cloner, Ali order 2026-12-21)
+        if: ${{ inputs.app == 'cloner' }}
+        id: clonerkey
+        env:
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SOURCE_REPO: ${{ secrets.CLONER_SOURCE_REPO }}
+          SOURCE_WRITE_TOKEN: ${{ secrets.CLONER_SOURCE_WRITE_TOKEN }}
+        run: |
+          set +x
+          [ -n "$SIGNING_KEY_PASSWORD" ] && [ -n "$SOURCE_REPO" ] && [ -n "$SOURCE_WRITE_TOKEN" ] \
+            || { echo "FAILED: cloner signing secrets missing"; exit 1; }
+          [ "${#SIGNING_KEY_PASSWORD}" -ge 12 ] \
+            || { echo "FAILED: SIGNING_KEY_PASSWORD must be at least 12 characters"; exit 1; }
+          KS="$RUNNER_TEMP/cloner.keystore"
+          ENC="$RUNNER_TEMP/cloner-keystore-v2.enc.b64"
+          export KEY_PATH="signing/keystore-v2.enc.b64"
+          STATUS="$(SOURCE_REPO="$SOURCE_REPO" SOURCE_WRITE_TOKEN="$SOURCE_WRITE_TOKEN" ENC="$ENC" python3 - <<'PYEOF'
+          import base64, json, os, urllib.error, urllib.request
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/{os.environ['KEY_PATH']}?ref=main"
+          req = urllib.request.Request(url, headers={
+              "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          })
+          try:
+              with urllib.request.urlopen(req) as r:
+                  data = json.load(r)
+          except urllib.error.HTTPError as e:
+              print("absent" if e.code == 404 else "error")
+              raise SystemExit(0)
+          except Exception:
+              print("error"); raise SystemExit(0)
+          open(os.environ["ENC"], "wb").write(base64.b64decode(data.get("content", "")))
+          print("present")
+          PYEOF
+          )"
+          if [ "$STATUS" = "present" ]; then
+            base64 -d "$ENC" 2>/dev/null | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 \
+              -pass env:SIGNING_KEY_PASSWORD > "$KS" 2>/dev/null \
+              || { echo "FAILED: rotated cloner key decrypt (wrong SIGNING_KEY_PASSWORD?)"; exit 1; }
+            echo "rotated_new=false" >> "$GITHUB_OUTPUT"
+            echo "OK: rotated cloner signing key restored (no new rotation)"
+          elif [ "$STATUS" = "absent" ]; then
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 \
+              -storepass "$SIGNING_KEY_PASSWORD" -keypass "$SIGNING_KEY_PASSWORD" \
+              -alias app-cloner -keyalg RSA -keysize 4096 -validity 10950 \
+              -dname "CN=Ali Abu Muadh, O=Abu Muadh, C=SY" \
+              >"$RUNNER_TEMP/keytool.log" 2>&1 \
+              || { echo "FAILED: cloner key generation"; exit 1; }
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
+              -pass env:SIGNING_KEY_PASSWORD -in "$KS" 2>/dev/null | base64 -w0 > "$ENC" \
+              || { echo "FAILED: cloner key encryption"; exit 1; }
+            # Save before building: a later failure must not lose the key.
+            SOURCE_REPO="$SOURCE_REPO" SOURCE_WRITE_TOKEN="$SOURCE_WRITE_TOKEN" ENC="$ENC" python3 - <<'PYEOF' >"$RUNNER_TEMP/keystore-store.log" 2>&1 \
+              || { echo "FAILED: storing rotated cloner key in private repo"; exit 1; }
+          import base64, json, os, urllib.request
+          body = json.dumps({
+              "message": "Store rotated encrypted signing key v2 (public builder, Ali order 2026-12-21)",
+              "content": base64.b64encode(open(os.environ["ENC"], "rb").read()).decode(),
+              "branch": "main",
+          }).encode()
+          url = f"https://api.github.com/repos/{os.environ['SOURCE_REPO']}/contents/{os.environ['KEY_PATH']}"
+          req = urllib.request.Request(url, data=body, method="PUT", headers={
+              "Authorization": f"Bearer {os.environ['SOURCE_WRITE_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "Content-Type": "application/json",
+          })
+          with urllib.request.urlopen(req) as r:
+              assert r.status in (200, 201)
+          PYEOF
+            echo "rotated_new=true" >> "$GITHUB_OUTPUT"
+            echo "OK: new cloner signing key generated once and stored encrypted in private repo"
+          else
+            echo "FAILED: checking rotated cloner key in private repo"; exit 1
+          fi
+          chmod 600 "$KS"
+          keytool -list -keystore "$KS" -storepass "$SIGNING_KEY_PASSWORD" \
+            -alias app-cloner >"$RUNNER_TEMP/keytool.log" 2>&1 \
+            || { echo "FAILED: cloner keystore alias/password check"; exit 1; }
+
+      # vibe signing: SAME key as the published release or fail. Never
+      # generate a new key here (no Ali rotation order for vibe). The
+      # environment secret VIBE_ANDROID_RELEASE_SIGNING must hold the
+      # SAME JSON value as the source repo secret ANDROID_RELEASE_SIGNING
+      # (storePassword/keyPassword/keyAlias/keystoreBase64), pasted by
+      # its owner al-Sayyad himself - GitHub secrets are write-only.
+      - name: Restore signing key (vibe, same key or fail)
+        if: ${{ inputs.app == 'vibe' }}
+        env:
+          VIBE_ANDROID_RELEASE_SIGNING: ${{ secrets.VIBE_ANDROID_RELEASE_SIGNING }}
+        run: |
+          set +x
+          [ -n "$VIBE_ANDROID_RELEASE_SIGNING" ] \
+            || { echo "FAILED: VIBE_ANDROID_RELEASE_SIGNING secret missing in release-build environment"; exit 1; }
+          VIBE_ANDROID_RELEASE_SIGNING="$VIBE_ANDROID_RELEASE_SIGNING" python3 - <<'PYEOF' >"$RUNNER_TEMP/vibe-signing.log" 2>&1 \
+            || { echo "FAILED: vibe signing secret invalid (must be same JSON as source ANDROID_RELEASE_SIGNING)"; exit 1; }
+          import base64, json, os, pathlib, shlex
+          data = json.loads(os.environ["VIBE_ANDROID_RELEASE_SIGNING"])
+          for field in ("storePassword", "keyPassword", "keyAlias", "keystoreBase64"):
+              if not data.get(field):
+                  raise SystemExit(f"missing {field}")
+          ks = pathlib.Path(os.environ["RUNNER_TEMP"]) / "vibe.keystore"
+          ks.write_bytes(base64.b64decode(data["keystoreBase64"], validate=True))
+          ks.chmod(0o600)
+          env_file = pathlib.Path(os.environ["RUNNER_TEMP"]) / "vibe-signing.env"
+          env_file.write_text(
+              f"STORE_PASSWORD={shlex.quote(data['storePassword'])}\n"
+              f"KEY_ALIAS={shlex.quote(data['keyAlias'])}\n"
+              f"KEY_PASSWORD={shlex.quote(data['keyPassword'])}\n")
+          env_file.chmod(0o600)
+          PYEOF
+          set -a; . "$RUNNER_TEMP/vibe-signing.env"; set +a
+          echo "::add-mask::$STORE_PASSWORD"
+          echo "::add-mask::$KEY_PASSWORD"
+          keytool -list -keystore "$RUNNER_TEMP/vibe.keystore" \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" \
+            >"$RUNNER_TEMP/keytool.log" 2>&1 \
+            || { echo "FAILED: vibe keystore alias/password check"; exit 1; }
+          echo "OK: vibe signing key restored (same key as published)"
+
       - name: Build signed release APK (output suppressed)
         env:
           STORE_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
           KEY_ALIAS: upload
           KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
           AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD: ${{ secrets.AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           set +x
           if [ "$APP" = "ai-control" ]; then
@@ -438,6 +604,30 @@ jobs:
             KEYSTORE_PASSWORD="$AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD" \
             KEY_ALIAS="ai-control" \
             KEY_PASSWORD="$AI_CONTROL_SIGNING_ENCRYPTION_PASSWORD" \
+            gradle assembleRelease --no-daemon \
+              >"$RUNNER_TEMP/gradle.log" 2>&1 \
+              || { echo "FAILED: gradle assembleRelease"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
+          elif [ "$APP" = "cloner" ]; then
+            cd "$RUNNER_TEMP/src"
+            gradle :app:testReleaseUnitTest --no-daemon \
+              >"$RUNNER_TEMP/gradle.log" 2>&1 \
+              || { echo "FAILED: cloner unit tests"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
+            KEYSTORE_PATH="$RUNNER_TEMP/cloner.keystore" \
+            KEYSTORE_PASSWORD="$SIGNING_KEY_PASSWORD" \
+            KEY_ALIAS="app-cloner" \
+            KEY_PASSWORD="$SIGNING_KEY_PASSWORD" \
+            gradle :app:assembleRelease --no-daemon \
+              >"$RUNNER_TEMP/gradle.log" 2>&1 \
+              || { echo "FAILED: gradle assembleRelease"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
+          elif [ "$APP" = "vibe" ]; then
+            cd "$RUNNER_TEMP/src"
+            set -a; . "$RUNNER_TEMP/vibe-signing.env"; set +a
+            echo "::add-mask::$STORE_PASSWORD"
+            echo "::add-mask::$KEY_PASSWORD"
+            KEYSTORE_PATH="$RUNNER_TEMP/vibe.keystore" \
+            STORE_PASSWORD="$STORE_PASSWORD" \
+            KEY_ALIAS="$KEY_ALIAS" \
+            KEY_PASSWORD="$KEY_PASSWORD" \
             gradle assembleRelease --no-daemon \
               >"$RUNNER_TEMP/gradle.log" 2>&1 \
               || { echo "FAILED: gradle assembleRelease"; tail -n 80 "$RUNNER_TEMP/gradle.log"; exit 1; }
@@ -471,8 +661,8 @@ jobs:
           set +x
           if [ "$APP" = "ai-control" ]; then
             APK="$(find "$RUNNER_TEMP/src/build/outputs/apk/release" -name '*-release.apk' | head -1)"
-          elif [ "$APP" = "phone-agent" ]; then
-            APK="$(find "$RUNNER_TEMP/src/app/build/outputs/apk/release" -name '*.apk' | head -1)"
+          elif [ "$APP" = "phone-agent" ] || [ "$APP" = "cloner" ] || [ "$APP" = "vibe" ]; then
+            APK="$(find "$RUNNER_TEMP/src/app/build/outputs/apk/release" -name '*.apk' ! -name '*-unsigned.apk' | head -1)"
           else
             APK="$RUNNER_TEMP/src/android/app/build/outputs/apk/release/app-release.apk"
           fi
@@ -499,7 +689,7 @@ jobs:
           sha256sum "$RUNNER_TEMP/$APK_NAME" | awk '{print "sha256: " $1}'
 
       - name: Generate delta from previous mirror release
-        if: ${{ !inputs.skip_delta }}
+        if: ${{ !inputs.skip_delta && steps.clonerkey.outputs.rotated_new != 'true' }}
         id: delta
         env:
           GH_TOKEN: ${{ github.token }}
@@ -571,6 +761,19 @@ jobs:
             echo "FAILED: $TAG already published in mirror"; exit 1
           fi
           NOTES="$RUNNER_TEMP/src/docs/release-notes-showcase.md"
+          if [ "$APP" = "cloner" ]; then
+            NOTES="$RUNNER_TEMP/notes.md"
+            printf '## ما الجديد\n- إصلاح فحص التحديثات: كان يطلب المستودع الخاص فيفشل دائماً، الآن يقرأ أحدث إصدار من منصة عرض التطبيقات فيعمل الفحص اليدوي والتلقائي.\n- إبلاغ تلقائي صامت عن الأعطال يصل لوحة المطور (عند الفتح وأثناء الاستعمال والتجميد)، بلا بيانات شخصية.\n- تنبيه: مفتاح توقيع جديد في هذا الإصدار. احذف النسخة القديمة مرة واحدة ثم ثبّت 1.2.10 كاملاً، وبعدها تعود التحديثات طبيعية.\n- الموقع محدّث: https://apps-showcase.pages.dev\n' > "$NOTES"
+          fi
+          if [ "$APP" = "vibe" ]; then
+            NOTES="$RUNNER_TEMP/notes.md"
+            if [ -f "$RUNNER_TEMP/src/RELEASE_NOTES.md" ]; then
+              head -n 40 "$RUNNER_TEMP/src/RELEASE_NOTES.md" > "$NOTES"
+              printf '\n- الموقع محدّث: https://apps-showcase.pages.dev\n' >> "$NOTES"
+            else
+              printf '## ما الجديد\n- إصدار جديد من فايب كودينغ.\n- الموقع محدّث: https://apps-showcase.pages.dev\n' > "$NOTES"
+            fi
+          fi
           if [ "$APP" = "phone-agent" ]; then
             NOTES="$RUNNER_TEMP/notes.md"
             printf '## ما الجديد\n\n- «الوكيل معاذ» الجديد كلياً: مساعد شخصي عربي بمحادثة وذاكرة ومهام محلية، وتحكم بالهاتف بعد موافقتك خطوة بخطوة.\n- هذا الإصدار يحل محل النسخة السابقة في المعرض. الحزمة ومفتاح التوقيع جديدان: ثبّت الجديد بجانب القديم مرة واحدة، جرّبه، ثم احذف القديم.\n- الموقع محدّث: https://apps-showcase.pages.dev\n' > "$NOTES"
@@ -612,5 +815,7 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/src" "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/keystore-v2.enc.b64" \
             "$RUNNER_TEMP/ai-control.jks" "$RUNNER_TEMP/keystore.enc" \
+            "$RUNNER_TEMP/cloner.keystore" "$RUNNER_TEMP/cloner-keystore-v2.enc.b64" "$RUNNER_TEMP/vibe.keystore" \
+            "$RUNNER_TEMP/vibe-signing.env" \
             "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP"/*.log
           echo "OK: cleanup"
