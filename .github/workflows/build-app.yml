@@ -269,9 +269,8 @@ jobs:
             node_modules/.bin/cap add android
             cp android-overlay/app/src/main/AndroidManifest.xml \
                android/app/src/main/AndroidManifest.xml
-            mkdir -p android/app/src/main/java/com/abumuadh/appshowcase
-            cp android-overlay/app/src/main/java/com/abumuadh/appshowcase/*.java \
-               android/app/src/main/java/com/abumuadh/appshowcase/
+            mkdir -p android/app/src/main/java/com/abumuadh/appsshowcase
+            cp android-overlay/app/src/main/java/com/abumuadh/appsshowcase/*.java android/app/src/main/java/com/abumuadh/appsshowcase/
             cp android-overlay/app/src/main/res/values/strings.xml \
                android/app/src/main/res/values/strings.xml
             cp android-overlay/app/src/main/res/values/ic_launcher_background.xml \
