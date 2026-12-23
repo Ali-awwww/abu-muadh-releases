@@ -279,6 +279,11 @@ jobs:
             python3 scripts/make-android-icons.py
             sed -i -E "s/versionCode [0-9]+/versionCode $CODE/" android/app/build.gradle
             python3 -c 'import pathlib,os,re; p=pathlib.Path("android/app/build.gradle"); t=p.read_text(); t=re.sub(r"versionName .*", "versionName " + chr(34) + os.environ["VERSION"] + chr(34), t); p.write_text(t)'
+            mkdir -p android/app/src/main/res/layout android/app/src/main/res/drawable
+            cp android-overlay/app/src/main/res/layout/notification_download.xml android/app/src/main/res/layout/notification_download.xml
+            cp android-overlay/app/src/main/res/drawable/notification_card_bg.xml android/app/src/main/res/drawable/notification_card_bg.xml
+            cp android-overlay/app/src/main/res/drawable/notification_progress.xml android/app/src/main/res/drawable/notification_progress.xml
+            cp android-overlay/app/src/main/res/drawable/notification_button_bg.xml android/app/src/main/res/drawable/notification_button_bg.xml
             if [ -f android-overlay/app/google-services.json ]; then
               cp android-overlay/app/google-services.json android/app/google-services.json
               grep -q google-services android/build.gradle || python3 -c 'import pathlib; p=pathlib.Path("android/build.gradle"); t=p.read_text(); t=t.replace("classpath " + chr(39) + "com.android.tools.build:gradle", "classpath " + chr(39) + "com.google.gms:google-services:4.4.2" + chr(39) + chr(10) + "        classpath " + chr(39) + "com.android.tools.build:gradle", 1); p.write_text(t)'
