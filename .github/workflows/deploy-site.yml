@@ -15,6 +15,7 @@
 #   CLOUDFLARE_API_TOKEN (جديد: ينشئه علي بنفسه، تحرير Pages فقط)
 #   CLOUDFLARE_ACCOUNT_ID (جديد: معرف حسابه)
 name: Deploy showcase site
+run-name: Deploy site ${{ inputs.expected_app }} ${{ inputs.expected_version }}
 
 on:
   workflow_dispatch:
@@ -24,9 +25,26 @@ on:
         type: string
         required: true
         default: "main"
+      expected_app:
+        description: "التطبيق المتوقع ظهوره في /api/latest (اختياري)"
+        type: string
+        required: false
+        default: ""
+      expected_version:
+        description: "النسخة المتوقعة في /api/latest (اختياري)"
+        type: string
+        required: false
+        default: ""
+      retry:
+        description: "إعادة نشر واحدة عند بقاء الذاكرة على القديمة"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
+  actions: write
+  issues: write
 
 concurrency:
   group: deploy-site
@@ -166,9 +184,54 @@ jobs:
             || { echo "FAILED: POST /api/crashes status $STATUS"; exit 1; }
           echo "OK: POST /api/crashes accepted deploy-proof crash (delete it in developer panel)"
 
+      - name: Verify expected version in /api/latest
+        if: ${{ inputs.expected_app != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_APP: ${{ inputs.expected_app }}
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+          SOURCE_REF_INPUT: ${{ inputs.source_ref }}
+          RETRY: ${{ inputs.retry }}
+        run: |
+          set +x
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+          for i in $(seq 1 12); do
+            if curl -fsSL -A "$UA" https://apps-showcase.pages.dev/api/latest -o "$RUNNER_TEMP/latest.json" \
+               && EXPECTED_APP="$EXPECTED_APP" EXPECTED_VERSION="$EXPECTED_VERSION" python3 -c '
+          import json, os, sys
+          d = json.load(open(os.environ["RUNNER_TEMP"] + "/latest.json"))
+          for a in d.get("apps", []):
+              if a.get("id") == os.environ["EXPECTED_APP"]:
+                  sys.exit(0 if (a.get("tag") or "").endswith("v" + os.environ["EXPECTED_VERSION"]) else 1)
+          sys.exit(1)
+          '; then
+              echo "OK: /api/latest shows $EXPECTED_APP $EXPECTED_VERSION"
+              exit 0
+            fi
+            sleep 30
+          done
+          if [ "$RETRY" != "true" ]; then
+            gh workflow run deploy-site.yml --repo "$GITHUB_REPOSITORY" \
+              -f source_ref="$SOURCE_REF_INPUT" -f expected_app="$EXPECTED_APP" \
+              -f expected_version="$EXPECTED_VERSION" -f retry=true \
+              && echo "OK: /api/latest stale; one redeploy dispatched" && exit 0
+          fi
+          echo "FAILED: /api/latest does not show $EXPECTED_APP $EXPECTED_VERSION"
+          exit 1
+
       - name: Clean up source
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/src" "$RUNNER_TEMP"/*.log \
             "$RUNNER_TEMP/index.js" "$RUNNER_TEMP/all.js"
           echo "OK: cleanup"
+
+      - name: Alert immediately on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "تنبيه نشر تلقائي: فشل نشر الموقع ${{ inputs.expected_app }} ${{ inputs.expected_version }}" \
+            --body "فشل نشر موقع المعرض في النشر التلقائي. السجل: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            || echo "FAILED: alert issue"

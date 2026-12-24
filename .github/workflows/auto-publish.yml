@@ -1,0 +1,42 @@
+# النشر التلقائي الكامل بلا موافقة (قرار علي 2026-12-24) لكل تطبيقات الباني.
+# سير العمل داخل المستودعات الخاصة متوقف بسبب الفوترة، فالفحص من هنا:
+# كل ٥ دقائق تُقرأ نسخة كل مصدر وتُقارن بأعلى منشور مستقر؛ الأحدث يُرسل
+# إلى build-app بالـSHA الكامل، والمكررة/الأقل لا تُنشر ويصل تنبيه فوري.
+# بيئة release-build بلا مراجع مطلوب بعد قرار علي؛ أسرار المصادر فيها.
+name: Auto publish (detect new versions)
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  issues: write
+
+concurrency:
+  group: auto-publish
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-build
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHOWCASE_SOURCE_REPO: ${{ secrets.SHOWCASE_SOURCE_REPO }}
+      SOURCE_WRITE_TOKEN: ${{ secrets.SOURCE_WRITE_TOKEN }}
+      AI_CONTROL_SOURCE_REPO: ${{ secrets.AI_CONTROL_SOURCE_REPO }}
+      AI_CONTROL_SOURCE_WRITE_TOKEN: ${{ secrets.AI_CONTROL_SOURCE_WRITE_TOKEN }}
+      AGENT_SOURCE_REPO: ${{ secrets.AGENT_SOURCE_REPO }}
+      AGENT_SOURCE_WRITE_TOKEN: ${{ secrets.AGENT_SOURCE_WRITE_TOKEN }}
+      CLONER_SOURCE_REPO: ${{ secrets.CLONER_SOURCE_REPO }}
+      CLONER_SOURCE_WRITE_TOKEN: ${{ secrets.CLONER_SOURCE_WRITE_TOKEN }}
+      VIBE_SOURCE_REPO: ${{ secrets.VIBE_SOURCE_REPO }}
+      VIBE_SOURCE_WRITE_TOKEN: ${{ secrets.VIBE_SOURCE_WRITE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Detect new versions and dispatch builds
+        run: python3 .github/scripts/auto-publish.py
