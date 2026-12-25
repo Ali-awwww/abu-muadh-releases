@@ -57,13 +57,17 @@ class TestSelectTargets(unittest.TestCase):
             {"id": "cloner", "deltaFloor": "1.2.10"}, count=10)
         self.assertEqual(targets, [])
 
-    def test_existing_delta_skipped_missing_kept(self):
+    def test_existing_delta_inspected_missing_kept(self):
+        # Existing deltas are targets for inspection (broken-format
+        # ones get replaced), never blindly skipped.
         versions = ["0.3.73", "0.3.78", "0.3.79"]
         _, targets = backfill.select_targets(
             app_releases("video-hunter", versions,
                          deltas_on_latest=["update-from-0.3.78.delta"]),
             {"id": "video-hunter"}, count=10)
-        self.assertEqual([t[0] for t in targets], ["0.3.73"])
+        self.assertEqual([t[0] for t in targets], ["0.3.78", "0.3.73"])
+        self.assertIsNotNone(targets[0][2])
+        self.assertIsNone(targets[1][2])
 
     def test_draft_prerelease_and_apkless_ignored(self):
         rels = app_releases("x", ["1.0.1", "1.0.2"])
@@ -76,8 +80,9 @@ class TestSelectTargets(unittest.TestCase):
         self.assertEqual([t[0] for t in targets], ["1.0.1"])
 
     def test_existing_builder_deltas_count_inside_window(self):
-        # Builder already uploaded newest 3; center completes the SAME
-        # last-10 window (7 more), never 10 more beyond it (13 total).
+        # Builder already uploaded newest 3; center inspects those 3
+        # and completes the SAME last-10 window (7 more missing),
+        # never 10 more beyond it (13 total).
         versions = [f"1.0.{i}" for i in range(15)]
         _, targets = backfill.select_targets(
             app_releases("x", versions, deltas_on_latest=[
@@ -85,12 +90,46 @@ class TestSelectTargets(unittest.TestCase):
                 "update-from-1.0.11.delta"]),
             {"id": "x"}, count=10)
         self.assertEqual([t[0] for t in targets],
-                         [f"1.0.{i}" for i in range(10, 3, -1)])
+                         [f"1.0.{i}" for i in range(13, 3, -1)])
+        self.assertEqual([t[2] is not None for t in targets],
+                         [True, True, True] + [False] * 7)
 
     def test_no_releases(self):
         latest, targets = backfill.select_targets([], {"id": "x"}, count=10)
         self.assertIsNone(latest)
         self.assertEqual(targets, [])
+
+
+def make_delta_bytes(block_magic):
+    import hashlib
+    import json as _json
+
+    def enc(x):
+        return x.to_bytes(8, "little")
+
+    blocks = [block_magic + b"ctrl", block_magic + b"diff",
+              block_magic + b"extra"]
+    patch = (b"BSDIFF40" + enc(len(blocks[0])) + enc(len(blocks[1]))
+             + enc(123) + b"".join(blocks))
+    header = {"package": "x", "fromVersion": "1.0.0",
+              "toVersion": "1.0.1", "oldSha256": "0" * 64,
+              "patchSha256": hashlib.sha256(patch).hexdigest(),
+              "newSha256": "1" * 64}
+    return b"ABMDELTA1 " + _json.dumps(header).encode() + b"\n" + patch
+
+
+class TestDeltaNeedsRepair(unittest.TestCase):
+    def test_raw_bzip2_blocks_need_repair(self):
+        self.assertTrue(backfill.delta_needs_repair(
+            make_delta_bytes(b"BZh9")))
+
+    def test_gzip_blocks_are_sound(self):
+        self.assertFalse(backfill.delta_needs_repair(
+            make_delta_bytes(b"\x1f\x8b\x08\x00")))
+
+    def test_garbage_needs_repair(self):
+        self.assertTrue(backfill.delta_needs_repair(b"not a delta"))
+        self.assertTrue(backfill.delta_needs_repair(b""))
 
 
 class TestUploadCap(unittest.TestCase):
