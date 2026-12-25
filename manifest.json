@@ -1,41 +1,59 @@
 {
-  "owner": "Ali-awwww",
-  "apps": [
-    {
-      "id": "showcase",
-      "sourceRepo": "apps-showcase"
-    },
-    {
-      "id": "video-hunter",
-      "sourceRepo": "video-hunter"
-    },
-    {
-      "id": "sadiq",
-      "sourceRepo": "sadiq-al-muslim"
-    },
-    {
-      "id": "vibe",
-      "sourceRepo": "-Vibe-coding"
-    },
-    {
-      "id": "scripts-box",
-      "sourceRepo": "scripts-box"
-    },
-    {
-      "id": "cloner",
-      "sourceRepo": "app-cloner"
-    },
-    {
-      "id": "sibaq",
-      "sourceRepo": "sibaq-al-maalumat"
-    },
-    {
-      "id": "phone-agent",
-      "sourceRepo": "phone-agent"
-    },
-    {
-      "id": "aw",
-      "sourceRepo": "-AW"
-    }
-  ]
+    "apps": [
+        {
+            "id": "showcase",
+            "package": "com.abumuadh.appsshowcase",
+            "sourceRepo": "apps-showcase"
+        },
+        {
+            "id": "video-hunter",
+            "package": "com.abumuadh.videohunter",
+            "sourceRepo": "video-hunter"
+        },
+        {
+            "id": "sadiq",
+            "package": "com.sadiqalmuslim.app",
+            "sourceRepo": "sadiq-al-muslim"
+        },
+        {
+            "deltaFloor": "2.10.57",
+            "id": "vibe",
+            "package": "com.abumuadh.vibecoding",
+            "sourceRepo": "-Vibe-coding"
+        },
+        {
+            "id": "scripts-box",
+            "package": "com.abumuadh.scriptsbox",
+            "sourceRepo": "scripts-box"
+        },
+        {
+            "deltaFloor": "1.2.10",
+            "id": "cloner",
+            "package": "com.abumuadh.cloner",
+            "sourceRepo": "app-cloner"
+        },
+        {
+            "id": "sibaq",
+            "package": "com.sibaqalmaalumat.app",
+            "sourceRepo": "sibaq-al-maalumat"
+        },
+        {
+            "deltaFloor": "1.4.39",
+            "id": "phone-agent",
+            "package": "com.aistudio.sahmagent.kqvzmt",
+            "sourceRepo": "phone-agent"
+        },
+        {
+            "id": "aw",
+            "package": "com.aistudio.awplayer.kxmpzq",
+            "sourceRepo": "-AW"
+        },
+        {
+            "id": "ai-control",
+            "mirror": false,
+            "package": "com.abumuadh.aicontrol",
+            "sourceRepo": "ai-control"
+        }
+    ],
+    "owner": "Ali-awwww"
 }
