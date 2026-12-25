@@ -85,11 +85,16 @@ def select_targets(releases, app, count=COUNT):
     latest_version, latest = usable[-1]
     existing = {a["name"] for a in latest.get("assets", [])}
     targets = []
+    window = 0
     for version, rel in reversed(usable[:-1]):
-        if len(targets) >= count:
+        if window >= count:
             break
         if floor and version < floor:
             continue
+        # Existing (builder) deltas occupy window slots too: the center
+        # completes the same last-`count` window, never count more
+        # beyond it.
+        window += 1
         name = f"update-from-{version[0]}.{version[1]}.{version[2]}.delta"
         if name in existing:
             continue

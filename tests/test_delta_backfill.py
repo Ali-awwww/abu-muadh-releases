@@ -75,6 +75,18 @@ class TestSelectTargets(unittest.TestCase):
         self.assertEqual(latest["tag_name"], "x-v1.0.2")
         self.assertEqual([t[0] for t in targets], ["1.0.1"])
 
+    def test_existing_builder_deltas_count_inside_window(self):
+        # Builder already uploaded newest 3; center completes the SAME
+        # last-10 window (7 more), never 10 more beyond it (13 total).
+        versions = [f"1.0.{i}" for i in range(15)]
+        _, targets = backfill.select_targets(
+            app_releases("x", versions, deltas_on_latest=[
+                "update-from-1.0.13.delta", "update-from-1.0.12.delta",
+                "update-from-1.0.11.delta"]),
+            {"id": "x"}, count=10)
+        self.assertEqual([t[0] for t in targets],
+                         [f"1.0.{i}" for i in range(10, 3, -1)])
+
     def test_no_releases(self):
         latest, targets = backfill.select_targets([], {"id": "x"}, count=10)
         self.assertIsNone(latest)

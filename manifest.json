@@ -2,6 +2,7 @@
     "apps": [
         {
             "id": "showcase",
+            "mirror": false,
             "package": "com.abumuadh.appsshowcase",
             "sourceRepo": "apps-showcase"
         },
@@ -18,6 +19,7 @@
         {
             "deltaFloor": "2.10.57",
             "id": "vibe",
+            "mirror": false,
             "package": "com.abumuadh.vibecoding",
             "sourceRepo": "-Vibe-coding"
         },
@@ -29,6 +31,7 @@
         {
             "deltaFloor": "1.2.10",
             "id": "cloner",
+            "mirror": false,
             "package": "com.abumuadh.cloner",
             "sourceRepo": "app-cloner"
         },
@@ -40,6 +43,7 @@
         {
             "deltaFloor": "1.4.39",
             "id": "phone-agent",
+            "mirror": false,
             "package": "com.aistudio.sahmagent.kqvzmt",
             "sourceRepo": "phone-agent"
         },

@@ -488,5 +488,23 @@ class TestKonanMirrorDefects(MirrorTestCase):
         self.sync(body="corrected download instructions")
         self.assertEqual(self.mutations(), [])
 
+class TestManifestBuilderApps(unittest.TestCase):
+    def test_builder_apps_not_mirrored(self):
+        # Builder apps publish straight into abu-muadh-releases; syncing
+        # their private sources in the mirror only fails the run when
+        # MIRROR_SOURCE_TOKEN cannot read one (phone-agent, Mirror #51).
+        import json
+        path = os.path.join(os.path.dirname(__file__), "..", "manifest.json")
+        with open(path, encoding="utf-8") as f:
+            manifest = json.load(f)
+        by_id = {a["id"]: a for a in manifest["apps"]}
+        for app_id in ("showcase", "vibe", "cloner", "phone-agent",
+                       "ai-control"):
+            self.assertIs(by_id[app_id].get("mirror"), False, app_id)
+        for app_id in ("video-hunter", "sadiq", "scripts-box", "sibaq",
+                       "aw"):
+            self.assertIsNot(by_id[app_id].get("mirror"), False, app_id)
+
+
 if __name__ == "__main__":
     unittest.main()

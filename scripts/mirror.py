@@ -422,9 +422,12 @@ def main():
     failures = []
     for app in manifest["apps"]:
         if app.get("mirror") is False:
-            # Delta-center-only entry (e.g. ai-control, built by the
-            # public builder): present in the manifest for its package
-            # and delta floor, never mirrored from a source repo.
+            # Delta-center-only entry (builder apps: showcase, vibe,
+            # cloner, phone-agent, ai-control): they publish straight
+            # into this repo, so syncing their private sources here is
+            # redundant and only fails the run when MIRROR_SOURCE_TOKEN
+            # cannot read one (phone-agent, Mirror #51). Present in the
+            # manifest for package and delta floor only.
             print(f"[{app['id']}] mirror=false; delta-center only, skipped")
             continue
         failures.extend(sync_app(owner, mirror_repo, app))
