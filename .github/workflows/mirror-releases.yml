@@ -17,10 +17,14 @@ concurrency:
 jobs:
   mirror:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Mirror sync + central delta backfill (up to 10 previous versions
+    # per app; worst case measured ~36min generation + downloads).
+    # The backfill script itself defers past its 55min budget and the
+    # next run continues idempotently.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Unit tests (draft-safe publish, private-source reads)
+      - name: Unit tests (draft-safe publish, private-source reads, delta center)
         run: python3 -m unittest discover -s tests -v
       - name: Mirror latest + previous release of every catalog app
         env:
@@ -30,3 +34,15 @@ jobs:
           # mirror, private ones fail with a clear message.
           MIRROR_SOURCE_TOKEN: ${{ secrets.MIRROR_SOURCE_TOKEN }}
         run: python3 scripts/mirror.py
+      - name: Central delta backfill (complete to last 10 previous versions)
+        # Runs even when one app's mirror sync failed (e.g. a source
+        # token gap): deltas for the apps that did sync must not wait.
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DELTA_COUNT: "10"
+          DELTA_MAX_RATIO: "0.8"
+          DELTA_TIME_BUDGET_MIN: "55"
+        run: |
+          pip install --quiet bsdiff4
+          python3 scripts/delta_backfill.py
