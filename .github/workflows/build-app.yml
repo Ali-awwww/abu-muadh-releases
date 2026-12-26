@@ -927,6 +927,13 @@ jobs:
             -f expected_version="$VERSION" -f retry=false \
             || { echo "FAILED: dispatch deploy-site"; exit 1; }
           echo "OK: deploy-site dispatched"
+          # Complete deltas to last 10 immediately: a release created
+          # with GITHUB_TOKEN does not fire release/push triggers, so
+          # dispatch the mirror (workflow_dispatch is the documented
+          # exception) instead of waiting for its 6-hour schedule.
+          gh workflow run mirror-releases.yml --repo "$GITHUB_REPOSITORY" \
+            || { echo "FAILED: dispatch mirror-releases"; exit 1; }
+          echo "OK: mirror-releases dispatched for delta backfill"
 
       - name: Clean up source and key material
         if: always()
