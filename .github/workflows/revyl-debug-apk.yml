@@ -1,0 +1,68 @@
+name: Revyl debug APK
+
+# Manual Revyl test build of the cloner (debug) plus guest test app.
+# Source is fetched from the private repo at a pinned commit;
+# logs are suppressed and nothing is published as a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revyl-debug-apk
+  cancel-in-progress: false
+
+jobs:
+  debug-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release-build
+    steps:
+      - name: Fetch private cloner source (pinned 1.2.12)
+        env:
+          SOURCE_REPO: ${{ secrets.CLONER_SOURCE_REPO }}
+          SOURCE_TOKEN: ${{ secrets.CLONER_SOURCE_WRITE_TOKEN }}
+        run: |
+          set +x
+          test -n "$SOURCE_REPO" || { echo "::error::CLONER_SOURCE_REPO secret is empty"; exit 1; }
+          test -n "$SOURCE_TOKEN" || { echo "::error::CLONER_SOURCE_WRITE_TOKEN secret is empty"; exit 1; }
+          mkdir -p work/src
+          cd work/src
+          git init -q
+          git remote add origin "https://x-access-token:${SOURCE_TOKEN}@github.com/${SOURCE_REPO}.git" 2>/dev/null
+          git fetch -q --depth 1 origin e25f0019f34a3942ea3f5503796bfd956e9394c2 > fetch.log 2>&1 || { echo "::error::private source fetch failed"; tail -c 500 fetch.log | sed -E 's#(https://)[^/@ ]+@#\1***@#g'; exit 1; }
+          git checkout -q FETCH_HEAD
+          rm -f fetch.log
+          echo "source fetched at pinned commit"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Build debuggable cloner and guest APKs
+        working-directory: work/src
+        run: |
+          set +x
+          gradle :app:assembleDebug :guest-test-app:assembleDebug --stacktrace > build.log 2>&1 || { echo "::error::debug build failed"; grep -E "^e: |error:|FAILED|What went wrong" build.log | head -30; exit 1; }
+          echo "debug build ok"
+
+      - name: Collect APKs
+        run: |
+          mkdir -p revyl-apks
+          cp work/src/app/build/outputs/apk/debug/*.apk revyl-apks/
+          cp work/src/guest-test-app/build/outputs/apk/debug/*.apk revyl-apks/
+          ls -lh revyl-apks
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: revyl-debug-apks
+          path: revyl-apks/
+          if-no-files-found: error
+          retention-days: 7
