@@ -25,8 +25,14 @@ def digest_of(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def http_error(url, code):
-    return urllib.error.HTTPError(url, code, f"HTTP {code}", hdrs=None, fp=None)
+def http_error(url, code, headers=None):
+    hdrs = None
+    if headers:
+        import email.message
+        hdrs = email.message.Message()
+        for k, v in headers.items():
+            hdrs[k] = v
+    return urllib.error.HTTPError(url, code, f"HTTP {code}", hdrs=hdrs, fp=None)
 
 
 class FakeGitHub:
@@ -41,6 +47,7 @@ class FakeGitHub:
         self.source_bytes = {}      # asset name -> bytes served on download
         self.download_calls = []
         self.source_list_status = {}  # token -> HTTP code for source listing
+        self.source_list_headers = {}  # token -> response headers
 
     def _new_id(self):
         self.next_id += 1
@@ -70,7 +77,8 @@ class FakeGitHub:
             if repo != "abu-muadh-releases":  # source listing
                 code = self.source_list_status.get(token, 200)
                 if code != 200:
-                    raise http_error(url, code)
+                    raise http_error(url, code,
+                                     self.source_list_headers.get(token))
                 return 200, []
             return 200, copy.deepcopy(self.releases)
         if parts[-1] == "releases" and method == "POST":
@@ -469,6 +477,29 @@ class TestKonanMirrorDefects(MirrorTestCase):
         msg = str(ctx.exception)
         self.assertIn("MIRROR_SOURCE_TOKEN", msg)
         self.assertIn("401", msg)
+
+    def test_rate_limited_source_token_falls_back_public(self):
+        # Konan 2026-12-20: 429 / 403-rate-limit is not a dead PAT.
+        for code, headers in ((429, {"Retry-After": "60"}),
+                              (403, {"X-RateLimit-Remaining": "0"})):
+            with self.subTest(code=code):
+                self.fake.source_list_status = {"source-token": code,
+                                                "write-token": 200}
+                self.fake.source_list_headers = {"source-token": headers}
+                self.assertEqual(
+                    mirror.list_releases("Ali-awwww", "video-hunter",
+                                         source=True), [])
+
+    def test_rate_limit_private_source_message_not_renew_pat(self):
+        self.fake.source_list_status = {"source-token": 403,
+                                        "write-token": 404}
+        self.fake.source_list_headers = {
+            "source-token": {"X-RateLimit-Remaining": "0"}}
+        with self.assertRaises(RuntimeError) as ctx:
+            mirror.list_releases("Ali-awwww", "apps-showcase", source=True)
+        msg = str(ctx.exception).lower()
+        self.assertIn("rate limit", msg)
+        self.assertNotIn("renew", msg)
 
     def test_published_name_body_updated_without_redownload(self):
         name, body = expected_name_body("v1.0.25", notes="old notes")

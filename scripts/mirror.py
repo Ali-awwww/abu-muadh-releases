@@ -115,6 +115,21 @@ def _list_releases(owner, repo, token):
         page += 1
 
 
+def _is_rate_limited(error):
+    """GitHub primary/secondary rate limit (Konan 2026-12-20): 429, or
+    403 with X-RateLimit-Remaining: 0 / Retry-After. Not a dead PAT."""
+    if error.code == 429:
+        return True
+    if error.code != 403:
+        return False
+    headers = error.headers or error.hdrs
+    if headers is None:
+        return False
+    remaining = headers.get("X-RateLimit-Remaining")
+    return (remaining is not None and str(remaining).strip() == "0") or \
+        headers.get("Retry-After") is not None
+
+
 def list_releases(owner, repo, source=False):
     """List releases. For a source repo, read with MIRROR_SOURCE_TOKEN when
     set (private sources); if that token cannot see the repo, retry as a
@@ -124,6 +139,7 @@ def list_releases(owner, repo, source=False):
     if not source:
         return _list_releases(owner, repo, TOKEN)
     auth_error = None
+    rate_limited = False
     if SOURCE_TOKEN:
         try:
             return _list_releases(owner, repo, SOURCE_TOKEN)
@@ -132,12 +148,22 @@ def list_releases(owner, repo, source=False):
             # revoked. Either way fall back to a public read so public
             # sources keep mirroring; a private source then fails below
             # with a clear error naming the token problem.
-            if e.code not in (401, 403, 404):
+            if _is_rate_limited(e):
+                # Rate limit on the source token: try the public read
+                # with the workflow token; never blame the PAT.
+                rate_limited = True
+            elif e.code not in (401, 403, 404):
                 raise
-            auth_error = e.code
+            else:
+                auth_error = e.code
     try:
         return _list_releases(owner, repo, TOKEN)
     except urllib.error.HTTPError as e:
+        if rate_limited or _is_rate_limited(e):
+            raise RuntimeError(
+                f"source repo {owner}/{repo} not readable: GitHub API "
+                "rate limit hit — retry after the limit resets; this "
+                "is not a MIRROR_SOURCE_TOKEN problem") from e
         if e.code not in (401, 403, 404):
             raise
         if auth_error in (401, 403):
