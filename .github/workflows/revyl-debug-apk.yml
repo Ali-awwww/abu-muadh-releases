@@ -66,3 +66,19 @@ jobs:
           path: revyl-apks/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload cloner APK only
+        uses: actions/upload-artifact@v4
+        with:
+          name: revyl-cloner-debug-apk
+          path: work/src/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload guest APK only
+        uses: actions/upload-artifact@v4
+        with:
+          name: revyl-guest-debug-apk
+          path: work/src/guest-test-app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
