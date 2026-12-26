@@ -1,0 +1,93 @@
+name: Revyl debug APK
+
+# Manual-only: build a debuggable cloner 1.2.13 APK + ABM Guest from private source
+# and publish both to branch revyl-test-assets so they can be downloaded
+# via raw URLs for the Revyl emulator test. Delete this workflow and the
+# branch after the test (test assets stay private).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: revyl-debug-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build debug cloner + guest
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_REPO: Ali-awwww/app-cloner
+      SOURCE_REF: ef100869c61c41053e47c7a4912d7d7fa818386a
+      GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+      - name: Clone private source at pinned ref
+        run: |
+          set -euo pipefail
+          test -n "${GH_TOKEN:-}" || { echo "::error::SOURCE_REPO_TOKEN secret missing"; exit 1; }
+          git init src
+          git -C src remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${SOURCE_REPO}.git"
+          git -C src fetch --depth 1 origin "${SOURCE_REF}"
+          git -C src checkout --detach FETCH_HEAD
+          echo "source HEAD: $(git -C src rev-parse HEAD)"
+
+      - name: Build debug APKs
+        working-directory: src
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug :abmguest:assembleDebug --stacktrace
+          ls -lh app/build/outputs/apk/debug/ abmguest/build/outputs/apk/debug/
+
+      - name: Verify APK identity
+        working-directory: src
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          for apk in app/build/outputs/apk/debug/app-debug.apk abmguest/build/outputs/apk/debug/abmguest-debug.apk; do
+            echo "== $apk"
+            "$BT/aapt2" dump badging "$apk" | head -n 3
+            "$BT/apksigner" verify --print-certs "$apk" | head -n 3
+          done
+
+      - name: Publish to revyl-test-assets branch
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp src/app/build/outputs/apk/debug/app-debug.apk out/abu-muadh-cloner-1.2.13-debug.apk
+          cp src/abmguest/build/outputs/apk/debug/abmguest-debug.apk out/abm-guest-debug.apk
+          ls -lh out/
+          cd out
+          git init -b revyl-test-assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add abu-muadh-cloner-1.2.13-debug.apk abm-guest-debug.apk
+          git commit -m "Revyl test assets: cloner 1.2.13 debug + ABM Guest (source ${SOURCE_REF})"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" revyl-test-assets
+
+      - name: Summary
+        run: |
+          {
+            echo "### Revyl test assets published"
+            echo "- cloner: https://raw.githubusercontent.com/${{ github.repository }}/revyl-test-assets/abu-muadh-cloner-1.2.13-debug.apk"
+            echo "- guest: https://raw.githubusercontent.com/${{ github.repository }}/revyl-test-assets/abm-guest-debug.apk"
+          } >> "$GITHUB_STEP_SUMMARY"
