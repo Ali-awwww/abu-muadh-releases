@@ -86,6 +86,7 @@ jobs:
       - name: Publish temporary Revyl test assets
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: Ali-awwww/abu-muadh-releases
         run: |
           cp work/src/app/build/outputs/apk/debug/*.apk revyl-cloner-1.2.12-debug.apk
           cp work/src/guest-test-app/build/outputs/apk/debug/*.apk revyl-guest-debug.apk
