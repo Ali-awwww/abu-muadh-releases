@@ -238,6 +238,9 @@ def backfill_app(owner, repo, app, releases, tmpdir):
                               "make-delta.py")
     verify_delta = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "verify-delta.py")
+    # Missing deltas first: a just-published release is completed
+    # before re-inspecting existing deltas of the same app.
+    targets = sorted(targets, key=lambda t: t[2] is not None)
     for from_version, from_rel, existing in targets:
         name = f"update-from-{from_version}.delta"
         if over_budget():
@@ -324,6 +327,23 @@ def backfill_app(owner, repo, app, releases, tmpdir):
     return uploaded, skipped, failures
 
 
+def app_order(apps, releases):
+    """Apps with missing deltas first, newest latest-release first
+    among them, so a fresh publish never waits behind re-inspection
+    of complete apps earlier in the manifest."""
+    def key(app):
+        latest, targets = select_targets(releases, app)
+        missing = sum(1 for t in targets if t[2] is None)
+        published = (latest or {}).get("published_at") or ""
+        return (missing == 0, _ReverseStr(published))
+    return sorted(apps, key=key)
+
+
+class _ReverseStr(str):
+    def __lt__(self, other):
+        return str(self) > str(other)
+
+
 def main():
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "..", "manifest.json"), encoding="utf-8") as f:
@@ -339,7 +359,7 @@ def main():
     total_up = total_skip = 0
     failures = []
     with tempfile.TemporaryDirectory(prefix="delta-center-") as tmpdir:
-        for app in manifest["apps"]:
+        for app in app_order(manifest["apps"], releases):
             if ONLY_APP and app["id"] != ONLY_APP:
                 continue
             try:

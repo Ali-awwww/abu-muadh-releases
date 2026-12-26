@@ -118,6 +118,24 @@ def make_delta_bytes(block_magic):
     return b"ABMDELTA1 " + _json.dumps(header).encode() + b"\n" + patch
 
 
+class TestAppOrder(unittest.TestCase):
+    def test_missing_first_newest_first(self):
+        rels = []
+        for app, published, deltas in [
+                ("old-complete", "2026-12-20T00:00:00Z",
+                 ["update-from-1.0.0.delta"]),
+                ("new-missing", "2026-12-26T20:00:00Z", []),
+                ("older-missing", "2026-12-25T00:00:00Z", [])]:
+            versions = ["1.0.0", "1.0.1"]
+            rs = app_releases(app, versions, deltas_on_latest=deltas)
+            rs[-1]["published_at"] = published
+            rels += rs
+        apps = [{"id": "old-complete"}, {"id": "older-missing"},
+                {"id": "new-missing"}]
+        self.assertEqual([a["id"] for a in backfill.app_order(apps, rels)],
+                         ["new-missing", "older-missing", "old-complete"])
+
+
 class TestDeltaNeedsRepair(unittest.TestCase):
     def test_raw_bzip2_blocks_need_repair(self):
         self.assertTrue(backfill.delta_needs_repair(
