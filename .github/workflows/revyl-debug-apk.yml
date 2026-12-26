@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: revyl-debug-apk
@@ -82,3 +82,12 @@ jobs:
           path: work/src/guest-test-app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish temporary Revyl test assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp work/src/app/build/outputs/apk/debug/*.apk revyl-cloner-1.2.12-debug.apk
+          cp work/src/guest-test-app/build/outputs/apk/debug/*.apk revyl-guest-debug.apk
+          gh release delete revyl-cloner-test-1.2.12 --yes --cleanup-tag || true
+          gh release create revyl-cloner-test-1.2.12 revyl-cloner-1.2.12-debug.apk revyl-guest-debug.apk --prerelease --title "Revyl cloner test 1.2.12 (temporary, test only)" --notes "Temporary debug APKs for Revyl emulator testing only. Not an app release; does not affect the catalog."
