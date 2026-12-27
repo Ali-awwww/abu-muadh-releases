@@ -57,6 +57,11 @@
             "mirror": false,
             "package": "com.abumuadh.aicontrol",
             "sourceRepo": "ai-control"
+        },
+        {
+            "id": "mediastar-tv-remote",
+            "package": "app.mediastartvremote.mc6mnm",
+            "sourceRepo": "mediastar-tv-remote"
         }
     ],
     "owner": "Ali-awwww"
