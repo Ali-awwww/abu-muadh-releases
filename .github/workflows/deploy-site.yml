@@ -139,6 +139,8 @@ jobs:
           } >"$RUNNER_TEMP/web-build.log" 2>&1 \
             || { echo "FAILED: web build"; exit 1; }
           [ -f dist/index.html ] || { echo "FAILED: dist missing"; exit 1; }
+          grep -rq 'supabase\.co' dist/assets \
+            || { echo "FAILED: Supabase config not in site bundle"; exit 1; }
           echo "OK: web bundle, $(find dist -type f | wc -l) files"
 
       - name: Deploy to Cloudflare Pages production (output suppressed)
@@ -148,15 +150,17 @@ jobs:
         run: |
           set +x
           cd "$RUNNER_TEMP/src"
+          SRC_SHA="$(git rev-parse HEAD)"
           wrangler pages deploy dist \
             --project-name apps-showcase \
             --branch main \
+            --commit-hash "$SRC_SHA" \
             --commit-dirty=true \
             >"$RUNNER_TEMP/deploy.log" 2>&1 \
             || { echo "FAILED: wrangler pages deploy"; exit 1; }
-          grep -qi "Uploading Functions bundle\|functions" "$RUNNER_TEMP/deploy.log" \
-            || { echo "FAILED: Functions bundle not in deploy output"; exit 1; }
-          echo "OK: deployed to production (branch main, Functions included)"
+          grep -q "Uploading Functions bundle" "$RUNNER_TEMP/deploy.log" \
+            || { echo "FAILED: Functions bundle not uploaded"; exit 1; }
+          echo "OK: deployed to production (branch main, Functions, commit $SRC_SHA)"
 
       - name: Verify live site and crash endpoint
         run: |
@@ -169,6 +173,12 @@ jobs:
             sleep 10
           done
           [ -n "$ok" ] || { echo "FAILED: live site does not respond"; exit 1; }
+          SITE_VERSION="$(node -e "console.log(require('$RUNNER_TEMP/src/package.json').version)")"
+          ASSET="$(grep -o 'assets/index-[^"]*\.js' "$RUNNER_TEMP/home.html" | head -1)"
+          [ -n "$ASSET" ] && curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$ASSET" -o "$RUNNER_TEMP/live.js" \
+            && grep -q "$SITE_VERSION" "$RUNNER_TEMP/live.js" \
+            || { echo "FAILED: live bundle does not carry built version $SITE_VERSION"; exit 1; }
+          echo "OK: live bundle carries built version $SITE_VERSION"
           curl -fsSL -A "$UA" https://apps-showcase.pages.dev/api/latest -o "$RUNNER_TEMP/latest.json" \
             || { echo "FAILED: /api/latest request"; exit 1; }
           grep -q '"ok":true' "$RUNNER_TEMP/latest.json" \

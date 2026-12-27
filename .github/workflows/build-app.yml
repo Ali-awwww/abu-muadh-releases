@@ -916,17 +916,102 @@ jobs:
           echo "OK: published $TAG"
           echo "### $TAG published" >> "$GITHUB_STEP_SUMMARY"
 
+      # نشر موقع المعرض داخل نفس التشغيل بعد نشر الإصدار: لا بطاقة
+      # Cloudflare ولا سير ثانٍ غير متزامن لا ينتظره أحد (أمر علي
+      # 2026-12-27: النشر تلقائي). المصدر مجلوب أصلاً عند SOURCE_REF
+      # وأسرار Cloudflare/Supabase في بيئة release-build نفسها.
+      # النشر بعد الإصدار حتى يعرض /api/latest النسخة الجديدة
+      # (درس 1.0.64: النشر قبل الإصدار احتاج نشراً ثانياً).
+      - name: Deploy showcase site inline (automatic, no card)
+        if: ${{ inputs.app == 'showcase' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          set +x
+          [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] \
+            || { echo "FAILED: Cloudflare secrets missing in release-build"; exit 1; }
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+            ASSET="$(curl -fsSL -A "$UA" https://apps-showcase.pages.dev/ | grep -o 'assets/index-[^"]*\.js' | head -1)"
+            curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$ASSET" -o "$RUNNER_TEMP/site-index.js"
+            : > "$RUNNER_TEMP/site-all.js"
+            for f in $(grep -oE 'assets/[A-Za-z0-9_-]+\.js' "$RUNNER_TEMP/site-index.js" | sort -u); do
+              curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$f" >> "$RUNNER_TEMP/site-all.js" 2>/dev/null || true
+            done
+            VITE_SUPABASE_URL="$(grep -o 'https://[a-z0-9]*\.supabase\.co' "$RUNNER_TEMP/site-all.js" | head -1)"
+            VITE_SUPABASE_ANON_KEY="$(grep -oE 'sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+' "$RUNNER_TEMP/site-all.js" | head -1)"
+            export VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY
+            [ -n "$VITE_SUPABASE_ANON_KEY" ] && echo "::add-mask::$VITE_SUPABASE_ANON_KEY"
+          fi
+          [ -n "$VITE_SUPABASE_URL" ] && [ -n "$VITE_SUPABASE_ANON_KEY" ] \
+            || { echo "FAILED: Supabase build config missing"; exit 1; }
+          cd "$RUNNER_TEMP/src"
+          SRC_SHA="$(git rev-parse HEAD 2>/dev/null || echo "$SOURCE_REF")"
+          {
+            bun install --frozen-lockfile
+            bun run build
+            npm install --global wrangler@4
+          } >"$RUNNER_TEMP/site-build.log" 2>&1 \
+            || { echo "FAILED: site web build"; exit 1; }
+          [ -f dist/index.html ] || { echo "FAILED: site dist missing"; exit 1; }
+          grep -rq 'supabase\.co' dist/assets \
+            || { echo "FAILED: Supabase config not in site bundle"; exit 1; }
+          wrangler pages deploy dist \
+            --project-name apps-showcase \
+            --branch main \
+            --commit-hash "$SRC_SHA" \
+            --commit-message "showcase $VERSION" \
+            --commit-dirty=true \
+            >"$RUNNER_TEMP/site-deploy.log" 2>&1 \
+            || { echo "FAILED: wrangler pages deploy"; exit 1; }
+          grep -q "Uploading Functions bundle" "$RUNNER_TEMP/site-deploy.log" \
+            || { echo "FAILED: Functions bundle not uploaded"; exit 1; }
+          echo "OK: site deployed to production (branch main, Functions, commit $SRC_SHA)"
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+          ok=""
+          for i in $(seq 1 12); do
+            if curl -fsSL -A "$UA" https://apps-showcase.pages.dev/ -o "$RUNNER_TEMP/site-home.html"; then
+              ASSET="$(grep -o 'assets/index-[^"]*\.js' "$RUNNER_TEMP/site-home.html" | head -1)"
+              if [ -n "$ASSET" ] && curl -fsSL -A "$UA" "https://apps-showcase.pages.dev/$ASSET" -o "$RUNNER_TEMP/site-live.js" \
+                 && grep -q "$VERSION" "$RUNNER_TEMP/site-live.js"; then ok=1; break; fi
+            fi
+            sleep 15
+          done
+          [ -n "$ok" ] || { echo "FAILED: live site bundle does not carry $VERSION"; exit 1; }
+          echo "OK: live site bundle carries $VERSION"
+          ok=""
+          for i in $(seq 1 12); do
+            if curl -fsSL -A "$UA" https://apps-showcase.pages.dev/api/latest -o "$RUNNER_TEMP/site-latest.json" \
+               && VERSION="$VERSION" python3 -c '
+          import json, os, sys
+          d = json.load(open(os.environ["RUNNER_TEMP"] + "/site-latest.json"))
+          for a in d.get("apps", []):
+              if a.get("id") == "showcase":
+                  sys.exit(0 if (a.get("tag") or "").endswith("v" + os.environ["VERSION"]) else 1)
+          sys.exit(1)
+          '; then ok=1; break; fi
+            sleep 30
+          done
+          [ -n "$ok" ] || { echo "FAILED: /api/latest does not show showcase $VERSION"; exit 1; }
+          echo "OK: /api/latest shows showcase $VERSION"
+
       - name: Deploy site automatically after publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +x
-          if [ "$APP" = "showcase" ]; then REF="$SOURCE_REF"; else REF="main"; fi
-          gh workflow run deploy-site.yml --repo "$GITHUB_REPOSITORY" \
-            -f source_ref="$REF" -f expected_app="$APP" \
-            -f expected_version="$VERSION" -f retry=false \
-            || { echo "FAILED: dispatch deploy-site"; exit 1; }
-          echo "OK: deploy-site dispatched"
+          # المعرض نُشر موقعه داخل هذا التشغيل أعلاه؛ بقية التطبيقات
+          # تُطلق deploy-site لتحديث الكتالوج الحي.
+          if [ "$APP" != "showcase" ]; then
+            gh workflow run deploy-site.yml --repo "$GITHUB_REPOSITORY" \
+              -f source_ref="main" -f expected_app="$APP" \
+              -f expected_version="$VERSION" -f retry=false \
+              || { echo "FAILED: dispatch deploy-site"; exit 1; }
+            echo "OK: deploy-site dispatched"
+          fi
           # Complete deltas to last 10 immediately: a release created
           # with GITHUB_TOKEN does not fire release/push triggers, so
           # dispatch the mirror (workflow_dispatch is the documented
