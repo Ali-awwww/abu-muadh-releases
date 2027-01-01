@@ -162,6 +162,17 @@ jobs:
             || { echo "FAILED: Functions bundle not uploaded"; exit 1; }
           echo "OK: deployed to production (branch main, Functions, commit $SRC_SHA)"
 
+      - name: Deploy live room worker (output suppressed)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set +x
+          cd "$RUNNER_TEMP/src/workers/room-live"
+          wrangler deploy >"$RUNNER_TEMP/worker-deploy.log" 2>&1 \
+            || { echo "FAILED: wrangler deploy live room worker"; exit 1; }
+          echo "OK: live room worker deployed"
+
       - name: Verify live site and crash endpoint
         run: |
           set +x
