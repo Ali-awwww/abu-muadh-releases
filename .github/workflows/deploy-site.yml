@@ -170,7 +170,7 @@ jobs:
           set +x
           cd "$RUNNER_TEMP/src/workers/room-live"
           wrangler deploy >"$RUNNER_TEMP/worker-deploy.log" 2>&1 \
-            || { echo "FAILED: wrangler deploy live room worker"; exit 1; }
+            || { echo "FAILED: wrangler deploy live room worker"; grep -iE "error|unauthorized|forbidden|permission|10000|9109|7403" "$RUNNER_TEMP/worker-deploy.log" | head -5; exit 1; }
           echo "OK: live room worker deployed"
 
       - name: Verify live site and crash endpoint
