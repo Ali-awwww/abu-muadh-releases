@@ -163,6 +163,7 @@ jobs:
           echo "OK: deployed to production (branch main, Functions, commit $SRC_SHA)"
 
       - name: Deploy live room worker (output suppressed)
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
