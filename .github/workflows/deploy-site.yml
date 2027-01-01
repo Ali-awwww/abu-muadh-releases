@@ -162,8 +162,10 @@ jobs:
             || { echo "FAILED: Functions bundle not uploaded"; exit 1; }
           echo "OK: deployed to production (branch main, Functions, commit $SRC_SHA)"
 
+      # 1.0.189: never mask a failed worker deploy — a stale live
+      # worker silently rejected «حال الفريق» scheduling while the
+      # site looked current. Failure here must fail the run loudly.
       - name: Deploy live room worker (output suppressed)
-        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
